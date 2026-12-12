@@ -11,7 +11,7 @@
 class config {
  public:
     int verbose      = 0;
-    std::string args = "type:n3xx,addr=192.168.10.2,master_clock_rate=125e6";
+    std::string args = "type=n3xx,addr=192.168.10.2,master_clock_rate=125e6";
 
     // Changing the decimation also changes tx_delay and rx_delay: measure them again.
     int rx_decimation = 64;
@@ -55,7 +55,7 @@ class config {
     // Transmit waveform name
     std::string waveform = "lfm";
 
-    // Health monitoring (see health_monitor()): how often to read the sensors (and to
+    // Health monitoring (see monitor()): how often to read the sensors (and to
     // save a capture to data/rx_samples.bin), and the motherboard temperature above
     // which to warn.
     double sensor_interval = 5.0;   // in seconds

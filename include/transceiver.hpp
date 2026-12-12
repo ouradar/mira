@@ -103,7 +103,7 @@ class transceiver {
     void transmitter() const;
     void receiver() const;
     void trigger() const;
-    void health_monitor() const;
+    void monitor() const;
 
     // Convenience functions
     double snap_lowband_lo(double freq, size_t ch, bool tx) const;
