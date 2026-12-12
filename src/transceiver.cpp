@@ -236,226 +236,6 @@ void transceiver::reconfigure(const config& conf) {
 
 #pragma endregion
 
-#pragma region RX
-
-void transceiver::receiver() const {
-    const size_t period = prt_samps();
-
-    if (cfg.verbose > 1) {
-        std::cout << boost::format("[%s] Creating the RX streamer...") % NOW() << std::endl;
-    }
-
-    // Set to maximum real-time priority
-    uhd::set_thread_priority_safe(1.0F, true);
-
-    // create a receive streamer
-    uhd::stream_args_t rx_stream_args("fc32", "sc16");
-    rx_stream_args.channels          = {0, 1};
-    rx_stream_args.args              = uhd::device_addr_t(cfg.args);
-    uhd::rx_streamer::sptr rx_stream = usrp->get_rx_stream(rx_stream_args);
-    if (rx_stream->get_num_channels() != num_channels) {
-        throw std::runtime_error("RX streamer channel count does not match transceiver::num_channels");
-    }
-    const size_t spb  = rx_stream->get_max_num_samps();
-    const double rate = rx_rate();
-
-    if (cfg.verbose) {
-        std::cout << boost::format("[%s] RX rate %f Msps, PRT %u samples, %u channels, %u spb") % NOW() %
-                         (1.0e-6 * rate) % period % num_channels % spb
-                  << std::endl;
-    }
-
-    // Range zero. A pulse starts at the radio at t0 + k * PRT, but its leakage into the
-    // receiver only shows up rx_delay later in the RX stream: the DUC filter delay,
-    // the analog path, then the DDC filter delay on the way back. Both radios run on the
-    // same clock, so this delay is fixed. Gate 0 is therefore counted from
-    // t_rx = t0 + rx_delay instead of t0. rx_delay is rounded to whole RX samples, which
-    // keeps the stream's sample times on the same grid as the gates.
-    const size_t delay_samps    = rx_delay_samps();
-    const uhd::time_spec_t t_rx = t0 + uhd::time_spec_t::from_ticks(int64_t(delay_samps), rate);
-
-    // Each pulse is received straight into its slot of the shared ring (rx_pulses, see
-    // transceiver.hpp): num_channels x period, channel-major. Row c (channel c) starts
-    // at pulse[c * period]. Index 0 of each row is the sample taken delay_samps after
-    // the burst starts, when the leakage of the pulse appears (range zero).
-    // recv() takes one pointer per channel, pointing into those rows.
-    std::vector<void*> buffs(num_channels);
-
-    // Start streaming at t_rx, so the RX sample count (tick) since t_rx tells which pulse
-    // and which range gate each sample is.
-    if (cfg.verbose) {
-        std::cout << boost::format("[%s] RX range zero is %u samples (%.3f us) after each burst start") % NOW() %
-                         delay_samps % (delay_samps / rate * 1e6)
-                  << std::endl;
-    }
-    uhd::stream_cmd_t cmd(uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS);
-    cmd.time_spec  = t_rx;
-    cmd.stream_now = false;
-    rx_stream->issue_stream_cmd(cmd);
-
-    uhd::rx_metadata_t md;
-    size_t offset         = 0;
-    size_t dropped_count  = 0;
-    size_t timeout_count  = 0;
-    size_t overflow_count = 0;
-    bool complete         = true;  // false if the current pulse is missing samples
-
-    // The first samples arrive at t_rx, so the first recv() must wait at least that long
-    double timeout = (t_rx - usrp->get_time_now()).get_real_secs() + 0.1;
-
-    // Device-to-host clock mapping (host_ns_at_dev_zero, used by transmitter() and
-    // trigger()). Every recv() that returns samples gives a free pair of readings: the
-    // device time of its last sample and the host time when recv() returned. Their
-    // difference, host - device, is the clock offset plus the RX latency (network, driver,
-    // UHD). The latency varies but has a floor, so the smallest difference over a window
-    // comes from the fastest packet and is the closest to the true offset. It is published
-    // once per window. If RX stalls, the last value stays: the drift is a few ppm, only
-    // microseconds per second, so even a stall of seconds does no harm.
-    //
-    // The value still includes the smallest RX latency (typically 0.1 to 0.3 ms), so the
-    // other threads wake up that much late, which comes out of their lead.
-    const int64_t sync_window = 1'000'000'000;  // ns, publish once per second
-    const int64_t sync_jump   = 1'000'000;      // ns, a change this big is not drift
-    int64_t sync_min          = INT64_MAX;      // smallest host - device in this window
-    int64_t sync_start        = steady_ns();
-    int64_t sync_first        = 0;
-    int64_t sync_first_host   = 0;
-    int64_t sync_last         = host_ns_at_dev_zero.load(std::memory_order_relaxed);
-    int64_t sync_last_host    = 0;
-    int64_t sync_max_step     = 0;
-    size_t sync_count         = 0;
-    size_t sync_jumps         = 0;
-
-    uint64_t k = 0;
-    while (want_active) {
-        // Receive straight into the slot of pulse k, stopping at the end of the pulse.
-        std::complex<float>* const pulse = rx_slot(k);
-        for (size_t c = 0; c < num_channels; c++) {
-            buffs[c] = &pulse[c * period + offset];
-        }
-        const size_t num_samps = std::min<size_t>(spb, period - offset);
-
-        size_t n = 0;
-        try {
-            n = rx_stream->recv(buffs, num_samps, md, timeout);
-        } catch (const uhd::io_error& e) {
-            std::cerr << "[" << NOW() << "] Caught an IO exception. " << std::endl;
-            std::cerr << e.what() << std::endl;
-            break;
-        }
-        // For the clock mapping
-        const int64_t host_ns = steady_ns();
-        timeout               = 0.1;
-
-        // Handle error codes
-        switch (md.error_code) {
-            case uhd::rx_metadata_t::ERROR_CODE_NONE:
-                break;
-            case uhd::rx_metadata_t::ERROR_CODE_TIMEOUT:
-                timeout_count++;
-                continue;
-            case uhd::rx_metadata_t::ERROR_CODE_OVERFLOW:
-                // Samples were lost. The next packet's time stamp is used to realign.
-                overflow_count++;
-                complete = false;
-                continue;
-            default:
-                std::cerr << "[" << NOW() << "] Receiver error: " << md.strerror() << std::endl;
-                std::cerr << "[" << NOW() << "] Unexpected error on recv, continuing..." << std::endl;
-                complete = false;
-                continue;
-        }
-        if (n == 0) {
-            continue;
-        }
-
-        // Check that these samples landed where they belong. The device time stamp of the
-        // first sample gives its tick since t_rx, and tick % period is its range gate.
-        if (md.has_time_spec) {
-            // Clock mapping: host - device for the last sample of this recv()
-            const uhd::time_spec_t t_last = md.time_spec + uhd::time_spec_t::from_ticks(int64_t(n) - 1, rate);
-            sync_min                      = std::min(sync_min, host_ns - to_ns(t_last));
-            if (host_ns - sync_start >= sync_window) {
-                const int64_t step = sync_min - sync_last;
-                if (sync_count == 0) {
-                    // The first one corrects the seed from start(), whose error is up to
-                    // half the get_time_now() round trip, so it is not counted as a jump
-                    sync_first_host = host_ns;
-                    sync_first      = sync_min;
-                } else {
-                    sync_max_step = std::max(sync_max_step, std::abs(step));
-                    if (std::abs(step) > sync_jump && ++sync_jumps <= 5) {
-                        // Logging here costs the RX thread a little, but this should not happen
-                        std::cerr << boost::format("[%s] WARNING: clock mapping jumped by %+.3f ms") % NOW() %
-                                         (step * 1e-6)
-                                  << std::endl;
-                    }
-                }
-                host_ns_at_dev_zero.store(sync_min, std::memory_order_relaxed);
-                sync_last_host = host_ns;
-                sync_last      = sync_min;
-                sync_min       = INT64_MAX;
-                sync_start     = host_ns;
-                sync_count++;
-            }
-
-            const int64_t tick = (md.time_spec - t_rx).to_ticks(rate);
-            const size_t pos   = size_t(tick % period);
-            if (pos != offset) {
-                // Out of step (after an overflow): drop this pulse and resume at the
-                // right position, so the next pulse starts cleanly at range zero.
-                complete = false;
-                offset   = (pos + n) % period;
-                if (pos + n > size_t(period)) {
-                    dropped_count++;
-                }
-                if (offset == 0) {
-                    dropped_count++;
-                    complete = true;
-                }
-                continue;
-            }
-        }
-
-        offset += n;
-        if (offset < size_t(period)) {
-            continue;
-        }
-
-        // A full pulse: pulse[c * period + i] is channel c, range gate i
-        offset = 0;
-        if (!complete) {
-            dropped_count++;
-            complete = true;
-            continue;
-        }
-        // TODO: Could hand over the pulse to RadarKit here
-        k++;
-        // Publish pulse k - 1 to the readers. release: a reader that sees the new count
-        // (with acquire) also sees all the samples written into the slot before it.
-        rx_pulse_count.store(k, std::memory_order_release);
-    }
-    rx_stream->issue_stream_cmd(uhd::stream_cmd_t::STREAM_MODE_STOP_CONTINUOUS);
-
-    std::cout << boost::format("[%s] RX received %u pulses") % NOW() % k << std::endl;
-    std::cout << boost::format("[%s] RX dropped_count = %u") % NOW() % dropped_count << std::endl;
-    std::cout << boost::format("[%s] RX timeout_count = %u") % NOW() % timeout_count << std::endl;
-    std::cout << boost::format("[%s] RX overflow_count = %u") % NOW() % overflow_count << std::endl;
-
-    // offset = host - device, so when the device clock runs fast the offset shrinks.
-    // Positive drift: the device clock runs faster than the host's steady_clock.
-    std::cout << boost::format("[%s] RX clock mapping updated %u times, largest change %.3f us, %u jumps") % NOW() %
-                     sync_count % (sync_max_step * 1e-3) % sync_jumps
-              << std::endl;
-    if (sync_count > 1) {
-        std::cout << boost::format("[%s] RX device clock drift %+.3f ppm relative to the host") % NOW() %
-                         (-double(sync_last - sync_first) / double(sync_last_host - sync_first_host) * 1e6)
-                  << std::endl;
-    }
-}
-
-#pragma endregion
-
 #pragma region TX
 
 // Sends one timed burst per pulse, the radio outputs zeros between pulses, so the gaps
@@ -575,6 +355,257 @@ void transceiver::transmitter() const {
 
 #pragma endregion
 
+#pragma region RX
+
+void transceiver::receiver() const {
+    const size_t period = prt_samps();
+
+    if (cfg.verbose > 1) {
+        std::cout << boost::format("[%s] Creating the RX streamer...") % NOW() << std::endl;
+    }
+
+    // Set to maximum real-time priority
+    uhd::set_thread_priority_safe(1.0F, true);
+
+    // create a receive streamer
+    uhd::stream_args_t rx_stream_args("fc32", "sc16");
+    rx_stream_args.channels          = {0, 1};
+    rx_stream_args.args              = uhd::device_addr_t(cfg.args);
+    uhd::rx_streamer::sptr rx_stream = usrp->get_rx_stream(rx_stream_args);
+    if (rx_stream->get_num_channels() != num_channels) {
+        throw std::runtime_error("RX streamer channel count does not match transceiver::num_channels");
+    }
+    const size_t spb  = rx_stream->get_max_num_samps();
+    const double rate = rx_rate();
+
+    if (cfg.verbose) {
+        std::cout << boost::format("[%s] RX rate %f Msps, PRT %u samples, %u channels, %u spb") % NOW() %
+                         (1.0e-6 * rate) % period % num_channels % spb
+                  << std::endl;
+    }
+
+    // Range zero. A pulse starts at the radio at t0 + k * PRT, but its leakage into the
+    // receiver only shows up rx_delay later in the RX stream: the DUC filter delay,
+    // the analog path, then the DDC filter delay on the way back. Both radios run on the
+    // same clock, so this delay is fixed. Gate 0 is therefore counted from
+    // t_rx = t0 + rx_delay instead of t0. rx_delay is rounded to whole RX samples, which
+    // keeps the stream's sample times on the same grid as the gates.
+    const size_t delay_samps    = rx_delay_samps();
+    const uhd::time_spec_t t_rx = t0 + uhd::time_spec_t::from_ticks(int64_t(delay_samps), rate);
+
+    // Each pulse is received straight into its slot of the shared ring (rx_pulses, see
+    // transceiver.hpp): num_channels x period, channel-major. Row c (channel c) starts
+    // at pulse[c * period]. Index 0 of each row is the sample taken delay_samps after
+    // the burst starts, when the leakage of the pulse appears (range zero).
+    // recv() takes one pointer per channel, pointing into those rows.
+    std::vector<void*> buffs(num_channels);
+
+    // Start streaming at t_rx, so the RX sample count (tick) since t_rx tells which pulse
+    // and which range gate each sample is.
+    if (cfg.verbose) {
+        std::cout << boost::format("[%s] RX range zero is %u samples (%.3f us) after each burst start") % NOW() %
+                         delay_samps % (delay_samps / rate * 1e6)
+                  << std::endl;
+    }
+    uhd::stream_cmd_t cmd(uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS);
+    cmd.time_spec  = t_rx;
+    cmd.stream_now = false;
+    rx_stream->issue_stream_cmd(cmd);
+
+    uhd::rx_metadata_t md;
+    size_t offset         = 0;
+    size_t dropped_count  = 0;
+    size_t timeout_count  = 0;
+    size_t overflow_count = 0;
+    bool complete         = true;  // false if the current pulse is missing samples
+
+    // Event log for overflows and gaps in the stream, to line them up with other events
+    // (late triggers, TX errors). Printing from a real-time thread can block, so only the
+    // first max_event_logs of each kind are printed; the counters keep counting.
+    const size_t max_event_logs = 20;
+    int64_t next_tick           = 0;  // tick since t_rx expected for the next sample
+    size_t gap_count            = 0;
+    int64_t gap_samps           = 0;  // samples lost in all the gaps
+
+    // The first samples arrive at t_rx, so the first recv() must wait at least that long
+    double timeout = (t_rx - usrp->get_time_now()).get_real_secs() + 0.1;
+
+    // Device-to-host clock mapping (host_ns_at_dev_zero, used by transmitter() and
+    // trigger()). Every recv() that returns samples gives a free pair of readings: the
+    // device time of its last sample and the host time when recv() returned. Their
+    // difference, host - device, is the clock offset plus the RX latency (network, driver,
+    // UHD). The latency varies but has a floor, so the smallest difference over a window
+    // comes from the fastest packet and is the closest to the true offset. It is published
+    // once per window. If RX stalls, the last value stays: the drift is a few ppm, only
+    // microseconds per second, so even a stall of seconds does no harm.
+    //
+    // The value still includes the smallest RX latency (typically 0.1 to 0.3 ms), so the
+    // other threads wake up that much late, which comes out of their lead.
+    const int64_t sync_window = 1'000'000'000;  // ns, publish once per second
+    const int64_t sync_jump   = 1'000'000;      // ns, a change this big is not drift
+    int64_t sync_min          = INT64_MAX;      // smallest host - device in this window
+    int64_t sync_start        = steady_ns();
+    int64_t sync_first        = 0;
+    int64_t sync_first_host   = 0;
+    int64_t sync_last         = host_ns_at_dev_zero.load(std::memory_order_relaxed);
+    int64_t sync_last_host    = 0;
+    int64_t sync_max_step     = 0;
+    size_t sync_count         = 0;
+    size_t sync_jumps         = 0;
+
+    uint64_t k = 0;
+    while (want_active) {
+        // Receive straight into the slot of pulse k, stopping at the end of the pulse.
+        std::complex<float>* const pulse = rx_slot(k);
+        for (size_t c = 0; c < num_channels; c++) {
+            buffs[c] = &pulse[c * period + offset];
+        }
+        const size_t num_samps = std::min<size_t>(spb, period - offset);
+
+        size_t n = 0;
+        try {
+            n = rx_stream->recv(buffs, num_samps, md, timeout);
+        } catch (const uhd::io_error& e) {
+            std::cerr << "[" << NOW() << "] Caught an IO exception. " << std::endl;
+            std::cerr << e.what() << std::endl;
+            break;
+        }
+        // For the clock mapping
+        const int64_t host_ns = steady_ns();
+        timeout               = 0.1;
+
+        // Handle error codes
+        switch (md.error_code) {
+            case uhd::rx_metadata_t::ERROR_CODE_NONE:
+                break;
+            case uhd::rx_metadata_t::ERROR_CODE_TIMEOUT:
+                timeout_count++;
+                continue;
+            case uhd::rx_metadata_t::ERROR_CODE_OVERFLOW:
+                // Samples were lost. The next packet's time stamp is used to realign, and
+                // the gap check below reports how many were lost.
+                overflow_count++;
+                complete = false;
+                if (overflow_count <= max_event_logs) {
+                    std::cerr << boost::format("[%s] RX overflow #%u after %u complete pulses") % NOW() %
+                                     overflow_count % k
+                              << std::endl;
+                }
+                continue;
+            default:
+                std::cerr << "[" << NOW() << "] Receiver error: " << md.strerror() << std::endl;
+                std::cerr << "[" << NOW() << "] Unexpected error on recv, continuing..." << std::endl;
+                complete = false;
+                continue;
+        }
+        if (n == 0) {
+            continue;
+        }
+
+        // Check that these samples landed where they belong. The device time stamp of the
+        // first sample gives its tick since t_rx, and tick % period is its range gate.
+        if (md.has_time_spec) {
+            // Clock mapping: host - device for the last sample of this recv()
+            const uhd::time_spec_t t_last = md.time_spec + uhd::time_spec_t::from_ticks(int64_t(n) - 1, rate);
+            sync_min                      = std::min(sync_min, host_ns - to_ns(t_last));
+            if (host_ns - sync_start >= sync_window) {
+                const int64_t step = sync_min - sync_last;
+                if (sync_count == 0) {
+                    // The first one corrects the seed from start(), whose error is up to
+                    // half the get_time_now() round trip, so it is not counted as a jump
+                    sync_first_host = host_ns;
+                    sync_first      = sync_min;
+                } else {
+                    sync_max_step = std::max(sync_max_step, std::abs(step));
+                    if (std::abs(step) > sync_jump && ++sync_jumps <= 5) {
+                        // Logging here costs the RX thread a little, but this should not happen
+                        std::cerr << boost::format("[%s] WARNING: clock mapping jumped by %+.3f ms") % NOW() %
+                                         (step * 1e-6)
+                                  << std::endl;
+                    }
+                }
+                host_ns_at_dev_zero.store(sync_min, std::memory_order_relaxed);
+                sync_last_host = host_ns;
+                sync_last      = sync_min;
+                sync_min       = INT64_MAX;
+                sync_start     = host_ns;
+                sync_count++;
+            }
+
+            const int64_t tick = (md.time_spec - t_rx).to_ticks(rate);
+            const size_t pos   = size_t(tick % period);
+
+            // A gap: these samples are not the ones expected next, so some were lost
+            if (tick != next_tick) {
+                gap_count++;
+                gap_samps += tick - next_tick;
+                if (gap_count <= max_event_logs) {
+                    std::cerr << boost::format(
+                                     "[%s] RX gap #%u: %d samples (%.3f ms) lost, resumed at device time %.6f s") %
+                                     NOW() % gap_count % (tick - next_tick) % ((tick - next_tick) / rate * 1e3) %
+                                     md.time_spec.get_real_secs()
+                              << std::endl;
+                }
+            }
+            next_tick = tick + int64_t(n);
+            if (pos != offset) {
+                // Out of step (after an overflow): drop this pulse and resume at the
+                // right position, so the next pulse starts cleanly at range zero.
+                complete = false;
+                offset   = (pos + n) % period;
+                if (pos + n > size_t(period)) {
+                    dropped_count++;
+                }
+                if (offset == 0) {
+                    dropped_count++;
+                    complete = true;
+                }
+                continue;
+            }
+        }
+
+        offset += n;
+        if (offset < size_t(period)) {
+            continue;
+        }
+
+        // A full pulse: pulse[c * period + i] is channel c, range gate i
+        offset = 0;
+        if (!complete) {
+            dropped_count++;
+            complete = true;
+            continue;
+        }
+        // TODO: Could hand over the pulse to RadarKit here
+        k++;
+        // Publish pulse k - 1 to the readers. release: a reader that sees the new count
+        // (with acquire) also sees all the samples written into the slot before it.
+        rx_pulse_count.store(k, std::memory_order_release);
+    }
+    rx_stream->issue_stream_cmd(uhd::stream_cmd_t::STREAM_MODE_STOP_CONTINUOUS);
+
+    std::cout << boost::format("[%s] RX received %u pulses") % NOW() % k << std::endl;
+    std::cout << boost::format("[%s] RX dropped_count = %u") % NOW() % dropped_count << std::endl;
+    std::cout << boost::format("[%s] RX timeout_count = %u") % NOW() % timeout_count << std::endl;
+    std::cout << boost::format("[%s] RX overflow_count = %u") % NOW() % overflow_count << std::endl;
+    std::cout << boost::format("[%s] RX gaps = %u, %d samples (%.3f ms) lost") % NOW() % gap_count % gap_samps %
+                     (gap_samps / rate * 1e3)
+              << std::endl;
+
+    // offset = host - device, so when the device clock runs fast the offset shrinks.
+    // Positive drift: the device clock runs faster than the host's steady_clock.
+    std::cout << boost::format("[%s] RX clock mapping updated %u times, largest change %.3f us, %u jumps") % NOW() %
+                     sync_count % (sync_max_step * 1e-3) % sync_jumps
+              << std::endl;
+    if (sync_count > 1) {
+        std::cout << boost::format("[%s] RX device clock drift %+.3f ppm relative to the host") % NOW() %
+                         (-double(sync_last - sync_first) / double(sync_last_host - sync_first_host) * 1e6)
+                  << std::endl;
+    }
+}
+
+#pragma endregion
+
 #pragma region TRIG
 
 // GPIO pins cannot be streamed, so there are two ways to drive a trigger from the radio:
@@ -607,7 +638,7 @@ void transceiver::trigger() const {
     const uint32_t gpio_pins    = 0x00F;
     const std::string src       = "RF0";
 
-    // GPIO setup. This runs inside the 1 s margin before t0, alongside the streamer setup
+    // GPIO setup. This runs inside the 0.2 s margin before t0, alongside the streamer setup
     // in the RX and TX threads. These writes are untimed: no command time is set yet.
     // Timed commands are executed by the radio, so the pin must be sourced from a radio.
     for (const auto& src_bank : usrp->get_gpio_src_banks()) {
@@ -632,15 +663,22 @@ void transceiver::trigger() const {
     const double rise = cfg.tx_delay - cfg.trig_lead;                 // after the burst start
     const double fall = cfg.tx_delay + double(pulse_samps()) / rate;  // RF end
 
-    std::cout << boost::format(
-                     "[%s] GPIO trigger %.3f us before the RF (rise %+.3f us, fall %+.3f us from burst start)") %
-                     NOW() % (cfg.trig_lead * 1e6) % (rise * 1e6) % (fall * 1e6)
+    std::cout << boost::format("[%s] GPIO trigger %.3f us before the RF (rise %+.3f us, fall %+.3f us)") % NOW() %
+                     (cfg.trig_lead * 1e6) % (rise * 1e6) % (fall * 1e6)
               << std::endl;
 
     // The device-to-host clock mapping comes from receiver() (see host_time()), as in
     // transmitter(). It matters more here: with only 5 ms of lead, a fixed mapping would
     // make the commands late after some minutes of clock drift.
     const auto max_lead = std::chrono::milliseconds(5);
+
+    // Wake-up delay: how long after the requested time sleep_until() returned. A delay above
+    // max_lead makes the trigger late. The largest one is printed at exit, so host stalls
+    // show up even when they stay under max_lead. Late pulses are logged with a time stamp,
+    // the first max_late_logs only, because printing can block this thread.
+    const size_t max_late_logs = 20;
+    double max_wake_delay      = 0.0;  // s
+    uint64_t max_wake_pulse    = 0;
 
     uint64_t k    = 0;
     uint64_t late = 0;
@@ -649,11 +687,27 @@ void transceiver::trigger() const {
         const uhd::time_spec_t t_burst = t0 + uhd::time_spec_t::from_ticks(tick, rate);
         const uhd::time_spec_t t_rise  = t_burst + uhd::time_spec_t(rise);
         const auto host_at_rise        = host_time(t_rise);
-        std::this_thread::sleep_until(host_at_rise - max_lead);
+        const auto wake_at             = host_at_rise - max_lead;
+        std::this_thread::sleep_until(wake_at);
+
+        const auto now          = std::chrono::steady_clock::now();
+        const double wake_delay = std::chrono::duration<double>(now - wake_at).count();
+        if (wake_delay > max_wake_delay) {
+            max_wake_delay = wake_delay;
+            max_wake_pulse = k;
+        }
 
         // A command whose time has passed still executes, but late, as soon as it arrives
-        if (std::chrono::steady_clock::now() > host_at_rise) {
+        if (now > host_at_rise) {
             late++;
+            if (late <= max_late_logs) {
+                std::cerr << boost::format(
+                                 "[%s] GPIO late #%u: pulse %u (device time %.6f s) sent %.3f ms after its "
+                                 "rise, woke %.3f ms late") %
+                                 NOW() % late % k % t_rise.get_real_secs() %
+                                 (std::chrono::duration<double>(now - host_at_rise).count() * 1e3) % (wake_delay * 1e3)
+                          << std::endl;
+            }
         }
 
         // multi_usrp's command time applies to every register write that follows, from
@@ -671,39 +725,17 @@ void transceiver::trigger() const {
     usrp->set_gpio_attr(gpio_bank, "OUT", 0, gpio_pins);
 
     std::cout << boost::format("[%s] GPIO triggered %u pulses, %u late") % NOW() % k % late << std::endl;
+    std::cout << boost::format("[%s] GPIO largest wake-up delay %.3f ms, on pulse %u (device time %.6f s)") % NOW() %
+                     (max_wake_delay * 1e3) % max_wake_pulse %
+                     (t0 + uhd::time_spec_t::from_ticks(int64_t(max_wake_pulse * period), rate)).get_real_secs()
+              << std::endl;
 }
 
 #pragma endregion
 
 #pragma region HEALTH
 
-// Watches the device's health sensors while the workers run. It reads them right away,
-// then every cfg.sensor_interval seconds. With verbose it prints every reading. Otherwise
-// it prints only warnings: the reference or an LO of channel 0 or 1 not locked, the
-// motherboard temperature above cfg.temp_limit, or a failed read.
-//
-// It also saves the latest capture_pulses consecutive pulses to data/rx_samples.bin once
-// per interval (see write_capture()), overwriting the previous capture. That was in
-// receiver() before, but fopen() and fwrite() can block for milliseconds, which a
-// real-time RX thread cannot afford; here a slow disk only delays the next sensor read.
-//
-// UHD exposes a device's monitoring points as named "sensors":
-//   get_mboard_sensor_names() / get_mboard_sensor(name)        motherboard
-//   get_tx_sensor_names(ch)   / get_tx_sensor(name, ch)        TX front end
-//   get_rx_sensor_names(ch)   / get_rx_sensor(name, ch)        RX front end
-// Each returns a uhd::sensor_value_t (name, value, unit), read with to_bool(), to_real()
-// or to_pp_string(). The names differ between devices, so look them up instead of
-// assuming them. On the N310 with UHD 4.9:
-//   motherboard  "ref_locked"         clock chip locked to the 10 MHz reference
-//                "temp"               temperature, deg C
-//                "fan"                fan speed, rpm
-//                "gps_locked", "gps_time", ...
-//   TX / RX      "lowband_lo_locked"  ADF4351, used below 300 MHz only
-//                "ad9371_lo_locked"   AD9371
-//                "lo_locked"          every LO the current frequency uses (it prints as
-//                                     "all_los"; the name to look up is "lo_locked"). Use this one:
-//                                     the ADF4351 reports unlocked when it is not in use
-//                                     (at 300 MHz and up, or on a radio never tuned low).
+// Watches the device's health sensors while the workers run.
 void transceiver::health_monitor() const {
     const auto has = [](const std::vector<std::string>& names, const std::string& name) {
         return std::find(names.begin(), names.end(), name) != names.end();
@@ -734,14 +766,11 @@ void transceiver::health_monitor() const {
         }
     }
     if (cfg.verbose) {
-        std::cout << boost::format("[%s] Monitoring %u lock sensors%s every %.1f s") % NOW() % locks.size() %
-                         (has_temp ? " and the temperature" : "") % cfg.sensor_interval
-                  << std::endl;
+        std::cout << boost::format("[%s] Monitoring health every %.1f s") % NOW() % cfg.sensor_interval << std::endl;
     }
 
     // Gains for the rx_samples.bin header, read back from the device after UHD rounded
-    // them to the steps the stages can do. They do not change while the workers run,
-    // so read them once. Each read is an RPC to MPM, which is fine in this thread.
+    // them to the steps the stages can do.
     std::vector<double> tx_gain(num_channels, NAN), rx_gain(num_channels, NAN);
     try {
         for (size_t ch = 0; ch < num_channels; ch++) {
@@ -780,7 +809,7 @@ void transceiver::health_monitor() const {
         probes++;
         capture_due = true;
 
-        // A read can fail (for example if the network to MPM hiccups).
+        // A read can fail (e.g., if the network to MPM hiccups).
         try {
             if (has_temp) {
                 const double temp = usrp->get_mboard_sensor("temp").to_real();
@@ -863,8 +892,7 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
     };
     const auto get_rf = [&]() { return tx ? usrp->get_tx_freq(ch) : usrp->get_rx_freq(ch); };
 
-    // At 300 MHz and up the AD9371 makes RF directly, and multiples of the sample rate
-    // are already exact.
+    // At 300 MHz and up the AD9371 makes RF directly
     if (freq >= 300e6) {
         return get_rf();
     }
@@ -881,7 +909,7 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
             return get_rf();
         }
     }
-    return get_rf();  // no exact setting found, the caller reports the residual
+    return get_rf();
 }
 
 #pragma endregion
@@ -889,27 +917,17 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
 #pragma region RX RING
 
 // Estimates the average power of the TX waveform from the latest complete pulse in the
-// shared ring (rx_pulses). In the radar, a fast switch driven by the GPIO trigger feeds
-// the receiver from a coupler at the amplifier output while the trigger is high, that is
-// during the TX pulse. So range gates 0 to pulse_samps() - 1 (range zero is set by
-// rx_delay, see receiver()) hold clean samples of the transmitted pulse, and the estimate
-// is the mean of |x|^2 over them, for each channel. It is in dB relative to full scale
-// (fc32 full scale is |x| = 1, so a full-scale tone reads 0 dBFS). cfg.rx_dbfs_to_dbm[c],
+// shared ring (rx_pulses). With ARRC radars, a fast switch driven by the GPIO trigger
+// feeds the receiver from a coupler at the amplifier output while the trigger is high, that is
+// during the TX pulse. So range gates 0 to pulse_samps() - 1 hold clean samples of the
+// transmitted pulse, and the estimate is the mean of |x|^2 over them, for each channel.
+// It is in dB relative to full scale, so a full-scale tone reads 0 dBFS). cfg.rx_dbfs_to_dbm[c],
 // measured once against a power meter, converts it to dBm at the amplifier output.
-// With TX off (--no-tx) it is the noise power over those gates.
-//
-// The ring has no lock. RX starts reusing the slot of pulse n - 1 when it starts receiving
-// pulse n - 1 + depth, that is when rx_pulse_count reaches n - 1 + depth. So the count is
-// read again after the sum: if it is still below that, the slot was not touched while it
-// was read. Otherwise the result is discarded and the read retried on the newest pulse.
-// (This is the "seqlock" pattern. Formally the floats are read while another thread may
-// write them, but a torn read is always caught by the count check and thrown away.)
-// Returns false if there is no complete pulse yet, or if every attempt was overwritten.
 bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) const {
     const size_t period = prt_samps();
     const size_t width  = std::min(pulse_samps(), period);
 
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int k = 0; k < 3; k++) {
         // acquire: pairs with the release in receiver(), use the samples of pulse n - 1
         const uint64_t n = rx_pulse_count.load(std::memory_order_acquire);
         if (n == 0) {
@@ -922,7 +940,7 @@ bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) cons
             const std::complex<float>* row = slot + c * period;
             double sum                     = 0.0;
             for (size_t i = 0; i < width; i++) {
-                sum += std::norm(row[i]);  // |x|^2
+                sum += std::norm(row[i]);  // std::norm() = |x|^2
             }
             dbfs[c] = 10.0 * std::log10(sum / double(width));
         }
@@ -955,7 +973,7 @@ bool transceiver::copy_latest_pulses(size_t count, std::vector<std::complex<floa
     const size_t pulse_size = num_channels * prt_samps();
     out.resize(count * pulse_size);
 
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int k = 0; k < 3; k++) {
         // acquire: pairs with the release in receiver(), the samples of pulses below n
         // are complete
         const uint64_t n = rx_pulse_count.load(std::memory_order_acquire);

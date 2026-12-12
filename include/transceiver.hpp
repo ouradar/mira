@@ -21,7 +21,7 @@
 //
 // The configuration never changes while the workers run: they read cfg without locks.
 // To change it, reconfigure() stops the workers, applies the new values and starts
-// again. A restart costs the 1 s margin before t0 (see start()).
+// again. A restart costs the 0.2 s margin before t0 (see start()).
 class transceiver {
  public:
     explicit transceiver(const config& conf);
@@ -100,8 +100,8 @@ class transceiver {
     }
 
     // Worker threads.
-    void receiver() const;
     void transmitter() const;
+    void receiver() const;
     void trigger() const;
     void health_monitor() const;
 
