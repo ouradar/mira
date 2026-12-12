@@ -1,0 +1,32 @@
+{
+  "name": "C Development (Ubuntu 24.04)",
+  "build": { "dockerfile": "Dockerfile" },
+  // Configure container capabilities for high-performance networking.
+  // SYS_NICE and rtprio=99 let uhd::set_thread_priority_safe() switch threads to SCHED_RR:
+  // Docker's default RLIMIT_RTPRIO is 0, and /etc/security/limits.d is never applied
+  // because docker exec does not go through PAM.
+  "runArgs": ["--network=host", "--cap-add=NET_ADMIN", "--cap-add=SYS_NICE", "--ulimit", "rtprio=99"],
+  // Set environment variables inside the Devcontainer to assist UHD discovery
+  "containerEnv": {
+    "UHD_CUSTOM_ENV_ARGS": "type=n3xx,mgmt_addr=192.168.21.109,addr=192.168.10.2,master_clock_rate=125e6"
+  },
+  "remoteUser": "vscode",
+  // Share the host's Claude Code config/credentials with the container
+  "mounts": [
+    "source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind,consistency=cached",
+    "source=${localEnv:HOME}/.claude.json,target=/home/vscode/.claude.json,type=bind"
+  ],
+  // UHD 4.9 (matching the N310) is built into /opt/uhd-4.9 by the Dockerfile
+  "postCreateCommand": "gcc --version && make --version | head -n1 && /opt/uhd-4.9/bin/uhd_config_info --version",
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-vscode.cpptools", "ms-vscode.cpptools-extension-pack", "ms-vscode.makefile-tools", "anthropic.claude-code"],
+      "settings": {
+        "C_Cpp.default.compilerPath": "/usr/bin/gcc",
+        "C_Cpp.formatting": "clangFormat",
+        "editor.formatOnSave": true,
+        "files.eol": "\n"
+      }
+    }
+  }
+}

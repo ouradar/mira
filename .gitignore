@@ -54,6 +54,12 @@ dkms.conf
 # debug information files
 *.dwo
 
+__pycache__/
+data
 benchmark_rate
 rx_samples_c
 tx_samples_c
+playground_c
+trxd
+gpio_pulse
+build/
