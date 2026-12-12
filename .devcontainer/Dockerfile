@@ -66,6 +66,12 @@ RUN apt update && \
     rm -rf /var/lib/apt/lists/* && \
     pip3 install --no-cache-dir --break-system-packages blib-py
 
+# clang-format, for the code style in .clang-format (clang-format -i src/*.cpp include/*.hpp).
+# Its own layer after the UHD build, so adding it does not rebuild UHD.
+RUN apt update && \
+    apt install -y --no-install-recommends clang-format && \
+    rm -rf /var/lib/apt/lists/*
+
 # RUN echo "net.core.rmem_default=33554432" >> /etc/sysctl.conf && \
 #     echo "net.core.rmem_max=33554432" >> /etc/sysctl.conf && \
 #     echo "net.core.wmem_default=33554432" >> /etc/sysctl.conf && \

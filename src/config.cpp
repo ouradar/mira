@@ -31,8 +31,7 @@ namespace {
 
 // Splits "25.0, 24.5" (commas and/or spaces) into exactly out.size() numbers
 template <size_t N>
-void parse_array(const std::string& key, const std::string& text, std::array<double, N>& out)
-{
+void parse_array(const std::string& key, const std::string& text, std::array<double, N>& out) {
     std::string s = text;
     std::replace(s.begin(), s.end(), ',', ' ');
     std::istringstream in(s);
@@ -49,9 +48,8 @@ void parse_array(const std::string& key, const std::string& text, std::array<dou
     out = values;
 }
 
-} // namespace
-bool config::read(const std::string& path)
-{
+}  // namespace
+bool config::read(const std::string& path) {
     std::ifstream file(path);
     if (!file) {
         return false;
@@ -105,7 +103,6 @@ bool config::read(const std::string& path)
         throw std::runtime_error(str(boost::format("%s: %s") % path % e.what()));
     }
 
-    std::cout << boost::format("[%s] Read %u preferences from %s") % NOW() % vm.size() % path
-              << std::endl;
+    std::cout << boost::format("[%s] Read %u preferences from %s") % NOW() % vm.size() % path << std::endl;
     return true;
 }

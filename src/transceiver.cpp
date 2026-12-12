@@ -21,8 +21,7 @@ using namespace std::chrono_literals;
 // Opens the device. The clock and time source are set here, once: they do not depend on
 // the radar parameters, and changing the clock source makes the N310 resynchronize its
 // clocks, which is best done before anything is tuned.
-transceiver::transceiver(const config& conf) : cfg(conf)
-{
+transceiver::transceiver(const config& conf) : cfg(conf) {
     usrp = uhd::usrp::multi_usrp::make(cfg.args);
 
     // Show details of the device and its daughterboards.
@@ -41,15 +40,11 @@ transceiver::transceiver(const config& conf) : cfg(conf)
     usrp->set_time_now(uhd::time_spec_t(0.0));
 }
 
-transceiver::~transceiver()
-{
-    stop();
-}
+transceiver::~transceiver() { stop(); }
 
 // Applies cfg to the device: sample rates, antennas, tuning and gains. Call it before
 // start(), and again after the configuration changes (reconfigure() does this).
-void transceiver::setup()
-{
+void transceiver::setup() {
     if (!threads.empty()) {
         throw std::logic_error("transceiver: stop() before setup()");
     }
@@ -68,9 +63,8 @@ void transceiver::setup()
 
     const double rate      = tx_rate();
     const double best_freq = tune_freq();
-    std::cout << boost::format("[%s] Center frequency %.6f MHz -> %.6f MHz (%d x %.6f Msps)")
-                 % NOW() % (cfg.freq / 1e6) % (best_freq / 1e6) % int(std::lround(best_freq / rate))
-                 % (rate / 1e6)
+    std::cout << boost::format("[%s] Center frequency %.6f MHz -> %.6f MHz (%d x %.6f Msps)") % NOW() %
+                     (cfg.freq / 1e6) % (best_freq / 1e6) % int(std::lround(best_freq / rate)) % (rate / 1e6)
               << std::endl;
 
     // A tune request is split between the analog LOs and a digital NCO (the "DSP" shift in
@@ -87,8 +81,8 @@ void transceiver::setup()
     // RF front end. On the N310, TX/RX is the only transmit port. Receiving on RX2 keeps
     // the receiver off the TX/RX switch. Each AD9371 shares its LO across its channel
     // pair, so channels 0 and 1 are tuned together.
-    static_assert(std::tuple_size<decltype(cfg.tx_gain)>::value == num_channels
-                      && std::tuple_size<decltype(cfg.rx_gain)>::value == num_channels,
+    static_assert(std::tuple_size<decltype(cfg.tx_gain)>::value == num_channels &&
+                      std::tuple_size<decltype(cfg.rx_gain)>::value == num_channels,
                   "config::tx_gain and rx_gain need one value per channel");
     for (size_t ch : {0, 1}) {
         // Setup the antenna ports.
@@ -108,9 +102,10 @@ void transceiver::setup()
         const double tx_actual = snap_lowband_lo(best_freq, ch, true);
         const double rx_actual = snap_lowband_lo(best_freq, ch, false);
         if (cfg.verbose > 1) {
-            std::cout << boost::format("[%s] ch %u LOs: TX rfic %.6f - lowband %.6f Hz, RX rfic %.6f - lowband %.6f Hz")
-                         % NOW() % ch % usrp->get_tx_lo_freq("rfic", ch) % usrp->get_tx_lo_freq("lowband", ch)
-                         % usrp->get_rx_lo_freq("rfic", ch) % usrp->get_rx_lo_freq("lowband", ch)
+            std::cout << boost::format(
+                             "[%s] ch %u LOs: TX rfic %.6f - lowband %.6f Hz, RX rfic %.6f - lowband %.6f Hz") %
+                             NOW() % ch % usrp->get_tx_lo_freq("rfic", ch) % usrp->get_tx_lo_freq("lowband", ch) %
+                             usrp->get_rx_lo_freq("rfic", ch) % usrp->get_rx_lo_freq("lowband", ch)
                       << std::endl;
         }
 
@@ -118,17 +113,18 @@ void transceiver::setup()
         // accumulates: pulse k is off by k * (error * period / rate) cycles.
         const double cycles   = tx_actual * double(period) / rate;
         const double step_deg = 360.0 * (cycles - std::round(cycles));
-        std::cout << boost::format("[%s] TX ch %u actual %.6f Hz, phase step %.3g deg/pulse (%.3g deg/s)")
-                     % NOW() % ch % tx_actual % step_deg % (step_deg * cfg.prf)
+        std::cout << boost::format("[%s] TX ch %u actual %.6f Hz, phase step %.3g deg/pulse (%.3g deg/s)") % NOW() %
+                         ch % tx_actual % step_deg % (step_deg * cfg.prf)
                   << std::endl;
 
         // For the echoes, what matters is that the RX LO matches the TX LO exactly. Then
         // the TX phase cancels on receive and a stationary target has a constant phase.
         // Compare with a tolerance: each value is a difference of two ~2 GHz doubles
         if (std::abs(rx_actual - tx_actual) > 1e-3) {
-            std::cerr << boost::format("[%s] WARNING: ch %u RX %.6f Hz != TX %.6f Hz, echo phase drifts %.3g deg/pulse")
-                         % NOW() % ch % rx_actual % tx_actual
-                         % (360.0 * (rx_actual - tx_actual) * double(period) / rate)
+            std::cerr << boost::format(
+                             "[%s] WARNING: ch %u RX %.6f Hz != TX %.6f Hz, echo phase drifts %.3g deg/pulse") %
+                             NOW() % ch % rx_actual % tx_actual %
+                             (360.0 * (rx_actual - tx_actual) * double(period) / rate)
                       << std::endl;
         }
 
@@ -158,29 +154,37 @@ void transceiver::setup()
 
         // The gain actually set, after UHD rounds it to the steps the stages can do
         if (cfg.verbose) {
-            std::cout << boost::format("[%s] RX ch %u: %.6f MHz, %.1f dB (range %.1f to %.1f dB)")
-                        % NOW() % ch % (usrp->get_rx_freq(ch) / 1e6) % usrp->get_rx_gain(ch)
-                        % usrp->get_rx_gain_range(ch).start() % usrp->get_rx_gain_range(ch).stop()
-                    << std::endl;
-            std::cout << boost::format("[%s] TX ch %u: %.6f MHz, %.1f dB, gain profile %s")
-                         % NOW() % ch % (usrp->get_tx_freq(ch) / 1e6) % usrp->get_tx_gain(ch)
-                         % usrp->get_tx_gain_profile(ch)
+            std::cout << boost::format("[%s] RX ch %u: %.6f MHz, %.1f dB (range %.1f to %.1f dB)") % NOW() % ch %
+                             (usrp->get_rx_freq(ch) / 1e6) % usrp->get_rx_gain(ch) %
+                             usrp->get_rx_gain_range(ch).start() % usrp->get_rx_gain_range(ch).stop()
+                      << std::endl;
+            std::cout << boost::format("[%s] TX ch %u: %.6f MHz, %.1f dB, gain profile %s") % NOW() % ch %
+                             (usrp->get_tx_freq(ch) / 1e6) % usrp->get_tx_gain(ch) % usrp->get_tx_gain_profile(ch)
                       << std::endl;
         }
     }
 }
 
 // Picks t0 and starts the RX, TX and trigger workers.
-void transceiver::start()
-{
+void transceiver::start() {
     if (!threads.empty()) {
         throw std::logic_error("transceiver: already started");
     }
-    tx_rate(); // throws if setup() was not called
+    // throws if setup() was not called
+    tx_rate();
+
+    // Seed the device-to-host clock mapping (see host_ns_at_dev_zero). On the N310,
+    // get_time_now() is an RPC to MPM, which reads the FPGA's timekeeper somewhere between
+    // the two host readings, so the midpoint is the best guess, within half the round trip.
+    // receiver() refines it once RX samples arrive.
+    const int64_t before       = steady_ns();
+    const uhd::time_spec_t now = usrp->get_time_now();
+    const int64_t after        = steady_ns();
+    host_ns_at_dev_zero.store((before + after) / 2 - to_ns(now), std::memory_order_relaxed);
 
     // Leave enough margin for the threads to set up before t0: RX and TX create their
     // streamers, and trigger() configures the GPIO.
-    t0 = usrp->get_time_now() + uhd::time_spec_t(0.2);
+    t0 = now + uhd::time_spec_t(0.2);
     std::cout << boost::format("[%s] TX/RX start at device time %.6f s") % NOW() % t0.get_real_secs() << std::endl;
 
     // The shared pulse ring (see rx_pulses). The workers are not running yet, so it can
@@ -213,8 +217,7 @@ void transceiver::start()
 
 // Stops the workers and waits for them. Each one prints its counters as it exits.
 // Safe to call when nothing is running.
-void transceiver::stop()
-{
+void transceiver::stop() {
     want_active = false;
     for (auto& t : threads) {
         t.join();
@@ -224,8 +227,7 @@ void transceiver::stop()
 
 // Stops, applies a new configuration and starts again. The device stays open, and its
 // clock keeps running, so only t0 is new.
-void transceiver::reconfigure(const config& conf)
-{
+void transceiver::reconfigure(const config& conf) {
     stop();
     cfg = conf;
     setup();
@@ -236,8 +238,7 @@ void transceiver::reconfigure(const config& conf)
 
 #pragma region RX
 
-void transceiver::receiver() const
-{
+void transceiver::receiver() const {
     const size_t period = prt_samps();
 
     if (cfg.verbose > 1) {
@@ -249,18 +250,18 @@ void transceiver::receiver() const
 
     // create a receive streamer
     uhd::stream_args_t rx_stream_args("fc32", "sc16");
-    rx_stream_args.channels = {0, 1};
-    rx_stream_args.args = uhd::device_addr_t(cfg.args);
+    rx_stream_args.channels          = {0, 1};
+    rx_stream_args.args              = uhd::device_addr_t(cfg.args);
     uhd::rx_streamer::sptr rx_stream = usrp->get_rx_stream(rx_stream_args);
     if (rx_stream->get_num_channels() != num_channels) {
         throw std::runtime_error("RX streamer channel count does not match transceiver::num_channels");
     }
-    const size_t spb = rx_stream->get_max_num_samps();
+    const size_t spb  = rx_stream->get_max_num_samps();
     const double rate = rx_rate();
 
     if (cfg.verbose) {
-        std::cout << boost::format("[%s] RX rate %f Msps, PRT %u samples, %u channels, %u spb")
-                     % NOW() % (1.0e-6 * rate) % period % num_channels % spb
+        std::cout << boost::format("[%s] RX rate %f Msps, PRT %u samples, %u channels, %u spb") % NOW() %
+                         (1.0e-6 * rate) % period % num_channels % spb
                   << std::endl;
     }
 
@@ -270,7 +271,7 @@ void transceiver::receiver() const
     // same clock, so this delay is fixed. Gate 0 is therefore counted from
     // t_rx = t0 + rx_delay instead of t0. rx_delay is rounded to whole RX samples, which
     // keeps the stream's sample times on the same grid as the gates.
-    const size_t delay_samps = rx_delay_samps();
+    const size_t delay_samps    = rx_delay_samps();
     const uhd::time_spec_t t_rx = t0 + uhd::time_spec_t::from_ticks(int64_t(delay_samps), rate);
 
     // Each pulse is received straight into its slot of the shared ring (rx_pulses, see
@@ -283,12 +284,12 @@ void transceiver::receiver() const
     // Start streaming at t_rx, so the RX sample count (tick) since t_rx tells which pulse
     // and which range gate each sample is.
     if (cfg.verbose) {
-        std::cout << boost::format("[%s] RX range zero is %u samples (%.3f us) after each burst start")
-                     % NOW() % delay_samps % (delay_samps / rate * 1e6)
+        std::cout << boost::format("[%s] RX range zero is %u samples (%.3f us) after each burst start") % NOW() %
+                         delay_samps % (delay_samps / rate * 1e6)
                   << std::endl;
     }
     uhd::stream_cmd_t cmd(uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS);
-    cmd.time_spec = t_rx;
+    cmd.time_spec  = t_rx;
     cmd.stream_now = false;
     rx_stream->issue_stream_cmd(cmd);
 
@@ -297,17 +298,37 @@ void transceiver::receiver() const
     size_t dropped_count  = 0;
     size_t timeout_count  = 0;
     size_t overflow_count = 0;
-    bool   complete       = true;  // false if the current pulse is missing samples
+    bool complete         = true;  // false if the current pulse is missing samples
 
     // The first samples arrive at t_rx, so the first recv() must wait at least that long
     double timeout = (t_rx - usrp->get_time_now()).get_real_secs() + 0.1;
 
+    // Device-to-host clock mapping (host_ns_at_dev_zero, used by transmitter() and
+    // trigger()). Every recv() that returns samples gives a free pair of readings: the
+    // device time of its last sample and the host time when recv() returned. Their
+    // difference, host - device, is the clock offset plus the RX latency (network, driver,
+    // UHD). The latency varies but has a floor, so the smallest difference over a window
+    // comes from the fastest packet and is the closest to the true offset. It is published
+    // once per window. If RX stalls, the last value stays: the drift is a few ppm, only
+    // microseconds per second, so even a stall of seconds does no harm.
+    //
+    // The value still includes the smallest RX latency (typically 0.1 to 0.3 ms), so the
+    // other threads wake up that much late, which comes out of their lead.
+    const int64_t sync_window = 1'000'000'000;  // ns, publish once per second
+    const int64_t sync_jump   = 1'000'000;      // ns, a change this big is not drift
+    int64_t sync_min          = INT64_MAX;      // smallest host - device in this window
+    int64_t sync_start        = steady_ns();
+    int64_t sync_first        = 0;
+    int64_t sync_first_host   = 0;
+    int64_t sync_last         = host_ns_at_dev_zero.load(std::memory_order_relaxed);
+    int64_t sync_last_host    = 0;
+    int64_t sync_max_step     = 0;
+    size_t sync_count         = 0;
+    size_t sync_jumps         = 0;
+
     uint64_t k = 0;
     while (want_active) {
         // Receive straight into the slot of pulse k, stopping at the end of the pulse.
-        // An incomplete pulse is dropped without advancing k, so its slot is refilled by
-        // the next one. That slot is never the latest published one, so readers do not
-        // see the partial data.
         std::complex<float>* const pulse = rx_slot(k);
         for (size_t c = 0; c < num_channels; c++) {
             buffs[c] = &pulse[c * period + offset];
@@ -322,9 +343,11 @@ void transceiver::receiver() const
             std::cerr << e.what() << std::endl;
             break;
         }
-        timeout = 0.1;
+        // For the clock mapping
+        const int64_t host_ns = steady_ns();
+        timeout               = 0.1;
 
-        // handle error codes
+        // Handle error codes
         switch (md.error_code) {
             case uhd::rx_metadata_t::ERROR_CODE_NONE:
                 break;
@@ -349,17 +372,42 @@ void transceiver::receiver() const
         // Check that these samples landed where they belong. The device time stamp of the
         // first sample gives its tick since t_rx, and tick % period is its range gate.
         if (md.has_time_spec) {
-            // to_ticks() returns a signed count. RX starts streaming at t_rx, so it is
-            // never negative here.
+            // Clock mapping: host - device for the last sample of this recv()
+            const uhd::time_spec_t t_last = md.time_spec + uhd::time_spec_t::from_ticks(int64_t(n) - 1, rate);
+            sync_min                      = std::min(sync_min, host_ns - to_ns(t_last));
+            if (host_ns - sync_start >= sync_window) {
+                const int64_t step = sync_min - sync_last;
+                if (sync_count == 0) {
+                    // The first one corrects the seed from start(), whose error is up to
+                    // half the get_time_now() round trip, so it is not counted as a jump
+                    sync_first_host = host_ns;
+                    sync_first      = sync_min;
+                } else {
+                    sync_max_step = std::max(sync_max_step, std::abs(step));
+                    if (std::abs(step) > sync_jump && ++sync_jumps <= 5) {
+                        // Logging here costs the RX thread a little, but this should not happen
+                        std::cerr << boost::format("[%s] WARNING: clock mapping jumped by %+.3f ms") % NOW() %
+                                         (step * 1e-6)
+                                  << std::endl;
+                    }
+                }
+                host_ns_at_dev_zero.store(sync_min, std::memory_order_relaxed);
+                sync_last_host = host_ns;
+                sync_last      = sync_min;
+                sync_min       = INT64_MAX;
+                sync_start     = host_ns;
+                sync_count++;
+            }
+
             const int64_t tick = (md.time_spec - t_rx).to_ticks(rate);
-            const size_t pos = size_t(tick % period);
+            const size_t pos   = size_t(tick % period);
             if (pos != offset) {
                 // Out of step (after an overflow): drop this pulse and resume at the
                 // right position, so the next pulse starts cleanly at range zero.
                 complete = false;
-                offset = (pos + n) % period;
+                offset   = (pos + n) % period;
                 if (pos + n > size_t(period)) {
-                    dropped_count++; // the samples crossed into the next pulse too
+                    dropped_count++;
                 }
                 if (offset == 0) {
                     dropped_count++;
@@ -381,7 +429,7 @@ void transceiver::receiver() const
             complete = true;
             continue;
         }
-        // TODO: hand the pulse to RadarKit here
+        // TODO: Could hand over the pulse to RadarKit here
         k++;
         // Publish pulse k - 1 to the readers. release: a reader that sees the new count
         // (with acquire) also sees all the samples written into the slot before it.
@@ -393,17 +441,26 @@ void transceiver::receiver() const
     std::cout << boost::format("[%s] RX dropped_count = %u") % NOW() % dropped_count << std::endl;
     std::cout << boost::format("[%s] RX timeout_count = %u") % NOW() % timeout_count << std::endl;
     std::cout << boost::format("[%s] RX overflow_count = %u") % NOW() % overflow_count << std::endl;
+
+    // offset = host - device, so when the device clock runs fast the offset shrinks.
+    // Positive drift: the device clock runs faster than the host's steady_clock.
+    std::cout << boost::format("[%s] RX clock mapping updated %u times, largest change %.3f us, %u jumps") % NOW() %
+                     sync_count % (sync_max_step * 1e-3) % sync_jumps
+              << std::endl;
+    if (sync_count > 1) {
+        std::cout << boost::format("[%s] RX device clock drift %+.3f ppm relative to the host") % NOW() %
+                         (-double(sync_last - sync_first) / double(sync_last_host - sync_first_host) * 1e6)
+                  << std::endl;
+    }
 }
 
 #pragma endregion
 
 #pragma region TX
 
-// Sends one timed burst per pulse: pulse k leaves the antenna at device time
-// t0 + k * PRT. With end_of_burst set on every pulse, the radio outputs zeros between
-// pulses, so the gaps are not underflows.
-void transceiver::transmitter() const
-{
+// Sends one timed burst per pulse, the radio outputs zeros between pulses, so the gaps
+// are not underflows.
+void transceiver::transmitter() const {
     // One PRT, in TX samples at the host rate (not to scale). Each pulse is one burst:
     // the waveform followed by a zero tail. After the burst, the radio outputs zeros
     // on its own until the next burst.
@@ -427,8 +484,8 @@ void transceiver::transmitter() const
     uhd::set_thread_priority_safe(1.0F, true);
 
     uhd::stream_args_t tx_stream_args("fc32", "sc16");
-    tx_stream_args.channels = {0, 1};
-    tx_stream_args.args = uhd::device_addr_t(cfg.args);
+    tx_stream_args.channels          = {0, 1};
+    tx_stream_args.args              = uhd::device_addr_t(cfg.args);
     uhd::tx_streamer::sptr tx_stream = usrp->get_tx_stream(tx_stream_args);
     if (tx_stream->get_num_channels() != num_channels) {
         throw std::runtime_error("TX streamer channel count does not match transceiver::num_channels");
@@ -436,10 +493,11 @@ void transceiver::transmitter() const
     const double rate = tx_rate();
 
     if (cfg.verbose > 1) {
-        std::cout << boost::format("[%s] TX rate %f Msps, PRT %u samples (%.4f kHz), pulsewidth %u samples (%.4f us) on %u channels")
-                     % NOW() % (rate * 1e-6) % period % (rate / period * 1e-3)
-                     % width % (width / rate * 1e6) % num_channels
-                  << std::endl;
+        std::cout
+            << boost::format(
+                   "[%s] TX rate %f Msps, PRT %u samples (%.4f kHz), pulsewidth %u samples (%.4f us) on %u channels") %
+                   NOW() % (rate * 1e-6) % period % (rate / period * 1e-3) % width % (width / rate * 1e6) % num_channels
+            << std::endl;
     }
 
     // Zero tail to flush the DUC. Below the master clock rate, the FPGA's DUC interpolates
@@ -449,8 +507,8 @@ void transceiver::transmitter() const
     std::vector<std::complex<float>> pulse(burst, {0.0F, 0.0F});
 
     if (burst > period) {
-        throw std::runtime_error(str(boost::format("TX burst (%u + %u samples) is longer than the PRT (%u samples)")
-                                     % width % tail % period));
+        throw std::runtime_error(str(boost::format("TX burst (%u + %u samples) is longer than the PRT (%u samples)") %
+                                     width % tail % period));
     }
 
     // For now, just a simple rectangular pulse or a linear frequency modulated (LFM) chirp.
@@ -461,7 +519,7 @@ void transceiver::transmitter() const
         // A simple linear chirp from -0.5 to +0.5 rad/sample over the pulse.
         for (size_t i = 0; i < width; i++) {
             const double phase = (-0.5 + 0.5 * double(i) / width) * double(i);
-            pulse[i] = std::complex<float>(std::cos(phase), std::sin(phase));
+            pulse[i]           = std::complex<float>(std::cos(phase), std::sin(phase));
         }
     } else {
         throw std::runtime_error(str(boost::format("Unknown waveform: %s") % cfg.waveform));
@@ -481,30 +539,25 @@ void transceiver::transmitter() const
     // send() returns once the samples are buffered, not when they are transmitted. Left
     // alone, this loop would queue pulses far into the future and a stop would only take
     // effect after they all went out. So stay at most max_lead ahead of the device.
-    // Device time is mapped to host time once, here, to avoid a get_time_now() network
-    // round trip per pulse.
+    // host_time() converts device time to host time with the mapping that receiver()
+    // keeps current from the RX time stamps, so there is no get_time_now() round trip per
+    // pulse, and no drift between the two clocks over a long run.
     const auto max_lead = std::chrono::milliseconds(50);
-    const auto host_at_t0 = std::chrono::steady_clock::now()
-        + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::duration<double>((t0 - usrp->get_time_now()).get_real_secs()));
 
     uint64_t k = 0;
     while (want_active) {
-        const uint64_t tick = k * period; // from_ticks() takes a signed count
-        const auto host_at_pulse = host_at_t0
-            + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                std::chrono::duration<double>(double(tick) / rate));
-        std::this_thread::sleep_until(host_at_pulse - max_lead);
+        const uint64_t tick = k * period;  // from_ticks() takes a signed count
+        md.time_spec        = t0 + uhd::time_spec_t::from_ticks(tick, rate);
+        std::this_thread::sleep_until(host_time(md.time_spec) - max_lead);
 
-        md.time_spec = t0 + uhd::time_spec_t::from_ticks(tick, rate);
         if (!cfg.tx_enable) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
         const size_t sent = tx_stream->send(buffs, burst, md, 0.1);
         if (sent != burst) {
-            std::cerr << boost::format("[%s] TX send timed out on pulse %u (%u of %u samples)")
-                         % NOW() % k % sent % burst
+            std::cerr << boost::format("[%s] TX send timed out on pulse %u (%u of %u samples)") % NOW() % k % sent %
+                             burst
                       << std::endl;
         }
         k++;
@@ -543,8 +596,7 @@ void transceiver::transmitter() const
 // device (a few pulses), unlike transmitter()'s 50 ms. It runs while want_active is set. At
 // stop, transmitter() may already have queued up to ~50 ms of pulses that still go on air;
 // those get no trigger.
-void transceiver::trigger() const
-{
+void transceiver::trigger() const {
     const size_t period = prt_samps();
 
     uhd::set_thread_priority_safe(1.0F, true);
@@ -560,11 +612,9 @@ void transceiver::trigger() const
     // Timed commands are executed by the radio, so the pin must be sourced from a radio.
     for (const auto& src_bank : usrp->get_gpio_src_banks()) {
         auto srcs = usrp->get_gpio_src(src_bank);
-        std::cout << boost::format("[%s] GPIO %s available sources: %s")
-                         % NOW() % src_bank
-                         % boost::algorithm::join(usrp->get_gpio_srcs(src_bank), ", ")
-                  << " -> " << src
-                  << std::endl;
+        std::cout << boost::format("[%s] GPIO %s available sources: %s") % NOW() % src_bank %
+                         boost::algorithm::join(usrp->get_gpio_srcs(src_bank), ", ")
+                  << " -> " << src << std::endl;
         srcs[0] = src;
         usrp->set_gpio_src(src_bank, srcs);
     }
@@ -573,31 +623,32 @@ void transceiver::trigger() const
     usrp->set_gpio_attr(gpio_bank, "DDR", gpio_pins, gpio_pins);  // 1 = output
     usrp->set_gpio_attr(gpio_bank, "OUT", 0, gpio_pins);          // start low
 
-    std::cout << boost::format("[%s] GPIO %s data[0] driven by timed commands (CTRL=0x%03x DDR=0x%03x)")
-                     % NOW() % gpio_bank % usrp->get_gpio_attr(gpio_bank, "CTRL")
-                     % (usrp->get_gpio_attr(gpio_bank, "DDR") & 0xFFF)
+    std::cout << boost::format("[%s] GPIO %s data[0] driven by timed commands (CTRL=0x%03x DDR=0x%03x)") % NOW() %
+                     gpio_bank % usrp->get_gpio_attr(gpio_bank, "CTRL") %
+                     (usrp->get_gpio_attr(gpio_bank, "DDR") & 0xFFF)
               << std::endl;
 
     const double rate = tx_rate();
     const double rise = cfg.tx_delay - cfg.trig_lead;                 // after the burst start
     const double fall = cfg.tx_delay + double(pulse_samps()) / rate;  // RF end
 
-    std::cout << boost::format("[%s] GPIO trigger %.3f us before the RF (rise %+.3f us, fall %+.3f us from burst start)")
-                 % NOW() % (cfg.trig_lead * 1e6) % (rise * 1e6) % (fall * 1e6)
+    std::cout << boost::format(
+                     "[%s] GPIO trigger %.3f us before the RF (rise %+.3f us, fall %+.3f us from burst start)") %
+                     NOW() % (cfg.trig_lead * 1e6) % (rise * 1e6) % (fall * 1e6)
               << std::endl;
 
-    const auto to_host = [](double secs) {
-        return std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::duration<double>(secs));
-    };
-    const auto max_lead   = std::chrono::milliseconds(5);
-    const auto host_at_t0 = std::chrono::steady_clock::now()
-                            + to_host((t0 - usrp->get_time_now()).get_real_secs());
+    // The device-to-host clock mapping comes from receiver() (see host_time()), as in
+    // transmitter(). It matters more here: with only 5 ms of lead, a fixed mapping would
+    // make the commands late after some minutes of clock drift.
+    const auto max_lead = std::chrono::milliseconds(5);
 
-    uint64_t k = 0, late = 0;
+    uint64_t k    = 0;
+    uint64_t late = 0;
     while (want_active) {
-        const uint64_t tick     = k * period;
-        const auto host_at_rise = host_at_t0 + to_host(double(tick) / rate + rise);
+        const uint64_t tick            = k * period;
+        const uhd::time_spec_t t_burst = t0 + uhd::time_spec_t::from_ticks(tick, rate);
+        const uhd::time_spec_t t_rise  = t_burst + uhd::time_spec_t(rise);
+        const auto host_at_rise        = host_time(t_rise);
         std::this_thread::sleep_until(host_at_rise - max_lead);
 
         // A command whose time has passed still executes, but late, as soon as it arrives
@@ -608,8 +659,7 @@ void transceiver::trigger() const
         // multi_usrp's command time applies to every register write that follows, from
         // any thread, so clear it right away. No other thread writes registers while
         // pulses run.
-        const uhd::time_spec_t t_burst = t0 + uhd::time_spec_t::from_ticks(tick, rate);
-        usrp->set_command_time(t_burst + uhd::time_spec_t(rise));
+        usrp->set_command_time(t_rise);
         usrp->set_gpio_attr(gpio_bank, "OUT", gpio_pins, gpio_pins);
         usrp->set_command_time(t_burst + uhd::time_spec_t(fall));
         usrp->set_gpio_attr(gpio_bank, "OUT", 0, gpio_pins);
@@ -620,8 +670,7 @@ void transceiver::trigger() const
     // Commands execute in order, so this untimed write lands after the last falling edge
     usrp->set_gpio_attr(gpio_bank, "OUT", 0, gpio_pins);
 
-    std::cout << boost::format("[%s] GPIO triggered %u pulses, %u late") % NOW() % k % late
-              << std::endl;
+    std::cout << boost::format("[%s] GPIO triggered %u pulses, %u late") % NOW() % k % late << std::endl;
 }
 
 #pragma endregion
@@ -655,8 +704,7 @@ void transceiver::trigger() const
 //                                     "all_los"; the name to look up is "lo_locked"). Use this one:
 //                                     the ADF4351 reports unlocked when it is not in use
 //                                     (at 300 MHz and up, or on a radio never tuned low).
-void transceiver::health_monitor() const
-{
+void transceiver::health_monitor() const {
     const auto has = [](const std::vector<std::string>& names, const std::string& name) {
         return std::find(names.begin(), names.end(), name) != names.end();
     };
@@ -686,9 +734,8 @@ void transceiver::health_monitor() const
         }
     }
     if (cfg.verbose) {
-        std::cout << boost::format("[%s] Monitoring %u lock sensors%s every %.1f s")
-                     % NOW() % locks.size() % (has_temp ? " and the temperature" : "")
-                     % cfg.sensor_interval
+        std::cout << boost::format("[%s] Monitoring %u lock sensors%s every %.1f s") % NOW() % locks.size() %
+                         (has_temp ? " and the temperature" : "") % cfg.sensor_interval
                   << std::endl;
     }
 
@@ -702,22 +749,21 @@ void transceiver::health_monitor() const
             rx_gain[ch] = usrp->get_rx_gain(ch);
         }
     } catch (const std::exception& e) {
-        std::cerr << boost::format("[%s] WARNING: gain read failed, the capture header will have NaN: %s")
-                     % NOW() % e.what()
+        std::cerr << boost::format("[%s] WARNING: gain read failed, the capture header will have NaN: %s") % NOW() %
+                         e.what()
                   << std::endl;
     }
 
     const auto interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
         std::chrono::duration<double>(cfg.sensor_interval));
-    auto next = std::chrono::steady_clock::now();
+    auto next     = std::chrono::steady_clock::now();
     size_t probes = 0, warnings = 0, captures = 0;
     bool capture_due = true;
 
     while (want_active) {
-        // A capture is due once per interval. It waits until RX has published enough
-        // pulses (at start, the first ones arrive only after t0), checked every 100 ms.
+        // A capture is due once per interval if there is enough pulses.
         if (capture_due && rx_pulse_count.load(std::memory_order_acquire) >= capture_pulses) {
-            capture_due = false; // on failure, try again at the next interval, not in 100 ms
+            capture_due = false;
             if (write_capture("data/rx_samples.bin", tx_gain, rx_gain)) {
                 captures++;
             } else {
@@ -741,8 +787,9 @@ void transceiver::health_monitor() const
                 const double fan  = has_fan ? usrp->get_mboard_sensor("fan").to_real() : 0.0;
                 if (temp > cfg.temp_limit) {
                     warnings++;
-                    std::cerr << boost::format("[%s] WARNING: device temperature %.1f C is above %.1f C (fan %.0f rpm)")
-                                 % NOW() % temp % cfg.temp_limit % fan
+                    std::cerr << boost::format(
+                                     "[%s] WARNING: device temperature %.1f C is above %.1f C (fan %.0f rpm)") %
+                                     NOW() % temp % cfg.temp_limit % fan
                               << std::endl;
                 } else if (cfg.verbose) {
                     std::cout << boost::format("[%s] Device temperature %.1f C, fan %.0f rpm") % NOW() % temp % fan
@@ -770,17 +817,15 @@ void transceiver::health_monitor() const
         uint64_t pulse = 0;
         if (cfg.verbose && tx_power_dbfs(dbfs, pulse)) {
             const double dbm[2] = {dbfs[0] + cfg.rx_dbfs_to_dbm[0], dbfs[1] + cfg.rx_dbfs_to_dbm[1]};
-            std::cout << boost::format("[%s] RX power: %.1f dBFS (%.1f dBm), %.1f dBFS (%.1f dBm)%s")
-                         % NOW()
-                         % dbfs[0] % dbm[0]
-                         % dbfs[1] % dbm[1]
-                         % ((dbm[0] > -16 || dbm[1] > -16) ? " (WARNING: max -15 dBm!)" : "")
+            std::cout << boost::format("[%s] RX power: %.1f dBFS (%.1f dBm), %.1f dBFS (%.1f dBm)%s") % NOW() %
+                             dbfs[0] % dbm[0] % dbfs[1] % dbm[1] %
+                             ((dbm[0] > -16 || dbm[1] > -16) ? " (WARNING: max -15 dBm!)" : "")
                       << std::endl;
         }
     }
 
-    std::cout << boost::format("[%s] Sensors probed %u times, %u captures saved, %u warnings")
-                 % NOW() % probes % captures % warnings
+    std::cout << boost::format("[%s] Sensors probed %u times, %u captures saved, %u warnings") % NOW() % probes %
+                     captures % warnings
               << std::endl;
 }
 
@@ -809,8 +854,7 @@ void transceiver::health_monitor() const
 // decide which step works, so nothing here depends on the constants above being exact.
 // Both LOs are shared by the two channels of the AD9371, so this retunes both channels.
 // Returns the RF frequency UHD reports afterwards.
-double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bool tx) const
-{
+double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bool tx) const {
     const auto set_lo = [&](double f, const std::string& name) {
         return tx ? usrp->set_tx_lo_freq(f, name, ch) : usrp->set_rx_lo_freq(f, name, ch);
     };
@@ -837,7 +881,7 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
             return get_rf();
         }
     }
-    return get_rf(); // no exact setting found, the caller reports the residual
+    return get_rf();  // no exact setting found, the caller reports the residual
 }
 
 #pragma endregion
@@ -861,8 +905,7 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
 // (This is the "seqlock" pattern. Formally the floats are read while another thread may
 // write them, but a torn read is always caught by the count check and thrown away.)
 // Returns false if there is no complete pulse yet, or if every attempt was overwritten.
-bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) const
-{
+bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) const {
     const size_t period = prt_samps();
     const size_t width  = std::min(pulse_samps(), period);
 
@@ -877,9 +920,9 @@ bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) cons
         dbfs.assign(num_channels, 0.0);
         for (size_t c = 0; c < num_channels; c++) {
             const std::complex<float>* row = slot + c * period;
-            double sum = 0.0;
+            double sum                     = 0.0;
             for (size_t i = 0; i < width; i++) {
-                sum += std::norm(row[i]); // |x|^2
+                sum += std::norm(row[i]);  // |x|^2
             }
             dbfs[c] = 10.0 * std::log10(sum / double(width));
         }
@@ -904,9 +947,7 @@ bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) cons
 // that leaves depth - count PRTs for the copy, which takes well under a millisecond.
 // Returns false if fewer than count pulses have arrived, or if every attempt was
 // overwritten.
-bool transceiver::copy_latest_pulses(size_t count, std::vector<std::complex<float>>& out,
-                                     uint64_t& first) const
-{
+bool transceiver::copy_latest_pulses(size_t count, std::vector<std::complex<float>>& out, uint64_t& first) const {
     static_assert(capture_pulses < depth, "the ring must hold more than one capture");
     if (count >= depth) {
         throw std::invalid_argument("copy_latest_pulses: count must be less than depth");
@@ -946,13 +987,12 @@ bool transceiver::copy_latest_pulses(size_t count, std::vector<std::complex<floa
 // Every header field is 8 bytes, so the complex64 samples after it stay aligned.
 // Returns false (and prints why) if nothing was saved.
 bool transceiver::write_capture(const char* path, const std::vector<double>& tx_gain,
-                                const std::vector<double>& rx_gain) const
-{
+                                const std::vector<double>& rx_gain) const {
     std::vector<std::complex<float>> pulses;
     uint64_t first = 0;
     if (!copy_latest_pulses(capture_pulses, pulses, first)) {
-        std::cerr << boost::format("[%s] WARNING: could not copy %u pulses from the RX ring for %s")
-                     % NOW() % capture_pulses % path
+        std::cerr << boost::format("[%s] WARNING: could not copy %u pulses from the RX ring for %s") % NOW() %
+                         capture_pulses % path
                   << std::endl;
         return false;
     }
@@ -963,18 +1003,18 @@ bool transceiver::write_capture(const char* path, const std::vector<double>& tx_
         return false;
     }
     const uint64_t header[3] = {num_channels, prt_samps(), pulse_samps()};
-    bool ok = fwrite(header, sizeof(header[0]), 3, fid) == 3;
-    ok = ok && fwrite(tx_gain.data(), sizeof(double), num_channels, fid) == num_channels;
-    ok = ok && fwrite(rx_gain.data(), sizeof(double), num_channels, fid) == num_channels;
-    ok = ok && fwrite(pulses.data(), sizeof(pulses[0]), pulses.size(), fid) == pulses.size();
-    ok = (fclose(fid) == 0) && ok;
+    bool ok                  = fwrite(header, sizeof(header[0]), 3, fid) == 3;
+    ok                       = ok && fwrite(tx_gain.data(), sizeof(double), num_channels, fid) == num_channels;
+    ok                       = ok && fwrite(rx_gain.data(), sizeof(double), num_channels, fid) == num_channels;
+    ok                       = ok && fwrite(pulses.data(), sizeof(pulses[0]), pulses.size(), fid) == pulses.size();
+    ok                       = (fclose(fid) == 0) && ok;
     if (!ok) {
         std::cerr << boost::format("[%s] WARNING: failed to write %s") % NOW() % path << std::endl;
         return false;
     }
     if (cfg.verbose > 1) {
-        std::cout << boost::format("[%s] Saved pulses %u to %u (%u x %u) to %s")
-                     % NOW() % first % (first + capture_pulses - 1) % num_channels % prt_samps() % path
+        std::cout << boost::format("[%s] Saved pulses %u to %u (%u x %u) to %s") % NOW() % first %
+                         (first + capture_pulses - 1) % num_channels % prt_samps() % path
                   << std::endl;
     }
     return true;

@@ -1,0 +1,24 @@
+# Code style for src/ and include/: Google's, as clang-format defines it, with a
+# 4-space indent and 120 columns. Braces at the end of the line, `T& x` and `T* p`.
+# Format a file with: clang-format -i FILE
+BasedOnStyle: Google
+IndentWidth: 4
+
+# Google's 80 columns is narrow with a 4-space indent: nested code wraps a lot.
+ColumnLimit: 120
+
+# Google indents public:/private: by 1 space; keep that with the wider indent.
+AccessModifierOffset: -3
+
+# Google guesses & and * placement from each file; always use `T& x` instead.
+DerivePointerAlignment: false
+PointerAlignment: Left
+
+# Never split a string literal in two: a log message stays on one line, so grep finds it.
+BreakStringLiterals: false
+
+# Keep the include order as written: some headers may depend on what comes before them.
+SortIncludes: Never
+
+# Keep runs of assignments lined up on '=', as the code already does by hand.
+AlignConsecutiveAssignments: Consecutive

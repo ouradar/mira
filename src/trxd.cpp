@@ -24,26 +24,22 @@ namespace po = boost::program_options;
 
 static std::atomic<bool> stop_signal_called{false};
 
-static void sig_handler(int)
-{
-    stop_signal_called = true;
-}
+static void sig_handler(int) { stop_signal_called = true; }
 
 #pragma endregion
 
 #pragma region MAIN
 
 // main
-int UHD_SAFE_MAIN(int argc, char* argv[])
-{
+int UHD_SAFE_MAIN(int argc, char* argv[]) {
     const std::string help_text =
-    "usage: trxd [OPTIONS]\n"
-    "  This program is transceiver relay to the USRP device.\n";
+        "usage: trxd [OPTIONS]\n"
+        "  This program is transceiver relay to the USRP device.\n";
 
     // The radar parameters, with their hard-coded defaults (see config)
     config cfg;
 
-    double duration = 42.0;
+    double duration       = 42.0;
     std::string pref_file = "pref.conf";
 
     // setup the program options. verbose and args have no default_value(): an option
@@ -74,8 +70,7 @@ int UHD_SAFE_MAIN(int argc, char* argv[])
     // print the version, with the UHD version it was built against: the host UHD, MPM
     // and FPGA on the N310 must all match
     if (vm.count("version")) {
-        std::cout << boost::format("trxd %s (UHD %s)") % TRXD_VERSION % uhd::get_version_string()
-                  << std::endl;
+        std::cout << boost::format("trxd %s (UHD %s)") % TRXD_VERSION % uhd::get_version_string() << std::endl;
         return EXIT_SUCCESS;
     }
 
@@ -85,8 +80,7 @@ int UHD_SAFE_MAIN(int argc, char* argv[])
     // other values are written over the file's by notify() below.
     pref_file = vm["pref"].as<std::string>();
     if (!cfg.read(pref_file)) {
-        std::cout << boost::format("[%s] No preference file %s, using the defaults") % NOW() % pref_file
-                  << std::endl;
+        std::cout << boost::format("[%s] No preference file %s, using the defaults") % NOW() % pref_file << std::endl;
     }
 
     // get environmental variable for USRP device args
@@ -108,8 +102,7 @@ int UHD_SAFE_MAIN(int argc, char* argv[])
     // (end at once) is fine, since there is nothing to release yet.
     std::signal(SIGINT, sig_handler);
     std::signal(SIGTERM, sig_handler);
-    std::cout << boost::format("[%s] Running for %.1f s, press Ctrl-C to stop early") % NOW() % duration
-              << std::endl;
+    std::cout << boost::format("[%s] Running for %.1f s, press Ctrl-C to stop early") % NOW() % duration << std::endl;
 
     // Wait in short steps so that a signal takes effect quickly
     const auto t_end = std::chrono::steady_clock::now() + std::chrono::duration<double>(duration);
