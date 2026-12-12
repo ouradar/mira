@@ -179,7 +179,7 @@ void transceiver::start()
     tx_rate(); // throws if setup() was not called
 
     // Leave enough margin for the threads to set up before t0: RX and TX create their
-    // streamers, and trigger_generator configures the GPIO.
+    // streamers, and trigger() configures the GPIO.
     t0 = usrp->get_time_now() + uhd::time_spec_t(0.2);
     std::cout << boost::format("[%s] TX/RX start at device time %.6f s") % NOW() % t0.get_real_secs() << std::endl;
 
@@ -203,7 +203,7 @@ void transceiver::start()
     uhd::set_thread_name(&threads.back(), "transmitter");
 
     // spawn a thread to drive the GPIO trigger with timed commands
-    threads.emplace_back([this]() { trigger_generator(); });
+    threads.emplace_back([this]() { trigger(); });
     uhd::set_thread_name(&threads.back(), "trigger");
 
     // spawn a thread to watch the device's health sensors
@@ -543,7 +543,7 @@ void transceiver::transmitter() const
 // device (a few pulses), unlike transmitter()'s 50 ms. It runs while want_active is set. At
 // stop, transmitter() may already have queued up to ~50 ms of pulses that still go on air;
 // those get no trigger.
-void transceiver::trigger_generator() const
+void transceiver::trigger() const
 {
     const size_t period = prt_samps();
 
@@ -579,7 +579,7 @@ void transceiver::trigger_generator() const
               << std::endl;
 
     const double rate = tx_rate();
-    const double rise = cfg.tx_delay - cfg.trig_lead;              // after the burst start
+    const double rise = cfg.tx_delay - cfg.trig_lead;                 // after the burst start
     const double fall = cfg.tx_delay + double(pulse_samps()) / rate;  // RF end
 
     std::cout << boost::format("[%s] GPIO trigger %.3f us before the RF (rise %+.3f us, fall %+.3f us from burst start)")
@@ -706,9 +706,6 @@ void transceiver::health_monitor() const
                      % NOW() % e.what()
                   << std::endl;
     }
-    std::cout << boost::format("[%s] Saving the latest %u pulses to data/rx_samples.bin every %.1f s")
-                 % NOW() % capture_pulses % cfg.sensor_interval
-              << std::endl;
 
     const auto interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
         std::chrono::duration<double>(cfg.sensor_interval));

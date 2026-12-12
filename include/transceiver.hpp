@@ -79,7 +79,7 @@ private:
     // Worker threads.
     void receiver() const;
     void transmitter() const;
-    void trigger_generator() const;
+    void trigger() const;
     void health_monitor() const;
 
     // Convenience functions
