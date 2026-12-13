@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-Plot data/rx_samples.bin written by trxd.
+Viewer for data/rx_samples.bin, the capture trxd writes, with these buttons:
+
+    Refresh    reload the file and redraw (run trxd again, then click this)
+    Save PNG   save what is on screen as xy_YYYYMMDD_hhmmss.png, next to the input file
+    <  >       show the previous / next pulse in the I/Q and power plots
+
+The window is 1920 x 1080, button bar included. The PNG is 1920 x 1080, without buttons.
 
 File layout (little-endian): a 24 + 16 x num_channels byte header (56 for 2 channels)
     int64 num_channels, int64 prt_samps, int64 tx_samps (samples per TX pulse),
@@ -10,32 +16,31 @@ then complex64 samples, one block per pulse:
     pulse 1: ...
 so it reshapes to (num_pulses, num_channels, prt_samps).
 
-prt_samps defaults to round(prt * rate), the same integer math trxd uses
-(rate = master_clock_rate / decimation = 125e6 / 64, prt = 1 ms -> 1953).
-
 Usage:
-    python3 plot_rx.py                      # show plots
-    python3 plot_rx.py -o rx.png            # save instead of showing
-    python3 plot_rx.py -o                   # save as data/xy_YYYYMMDD_hhmmss.png
-    python3 plot_rx.py --pulse 3            # A-scope of pulse 3
-
-For a window with Refresh, Save PNG and pulse < > buttons, use view_rx.py.
+    python3 util/view-rx.py                    # view data/rx_samples.bin
+    python3 util/view-rx.py --pulse 3          # start at pulse 3
+    python3 util/view-rx.py other.bin
+    python3 util/view-rx.py -o                 # no window: save data/xy_YYYYMMDD_hhmmss.png
+    python3 util/view-rx.py -o rx.png          # no window: save rx.png
 """
 
-import blib
+import os
 import argparse
 import datetime
 
+import blib
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
+from matplotlib.widgets import Button
 
 blib.useTheme("dark")
 
 # Pixels = inches x dpi, so 19.2 x 10.8 in at 100 dpi gives a 1920 x 1080 canvas
 FIGSIZE = (19.2, 10.8)
 DPI = 100
+
 
 def load(path):
     """Read a trxd capture.
@@ -69,6 +74,14 @@ def load(path):
 def gains_str(gains):
     """Per-channel gains as text, e.g. "6.0, 6.5"."""
     return ", ".join(f"{g:.1f}" for g in gains)
+
+
+def describe(data, header):
+    """One line about a capture: shape, pulse width and gains."""
+    num_pulses, num_channels, prt_samps = data.shape
+    return (f"{num_pulses} x {num_channels} x {prt_samps}, "
+            f"pulsewidth {header['tx_samps']} samples, "
+            f"TX gain {gains_str(header['tx_gain'])} dB, RX gain {gains_str(header['rx_gain'])} dB")
 
 
 def draw(fig, data, pulse):
@@ -147,33 +160,109 @@ def save(data, pulse, path):
     fig.savefig(path, dpi="figure", bbox_inches=fig.bbox_inches)
 
 
+class Viewer:
+    def __init__(self, path, pulse):
+        self.path = path
+        self.pulse = pulse
+        self.data = None
+        self.info = ""
+
+        # The whole window, plots + button bar, is FIGSIZE x DPI = 1920 x 1080 pixels
+        self.fig = plt.figure(figsize=FIGSIZE, dpi=DPI, layout="constrained")
+        # Two subfigures: the plots on top, the button bar below (1/21 of 10.8 in, ~0.5 in).
+        # Refresh and < > clear only the plot subfigure, so the buttons survive.
+        self.plots, bar = self.fig.subfigures(2, 1, height_ratios=[20, 1])
+
+        # Axes from add_axes have no grid position, so constrained layout leaves them
+        # where they are. The rect is [left, bottom, width, height] in bar fractions.
+        # Dark buttons: the default light gray is unreadable with the dark theme's white text
+        def button(left, width, label, callback):
+            b = Button(bar.add_axes([left, 0.15, width, 0.7]), label,
+                       color="0.25", hovercolor="0.4")
+            b.on_clicked(lambda _: callback())
+            return b
+
+        # Keep references to the buttons: matplotlib only holds weak references
+        # to callbacks, so a button that is garbage collected stops working.
+        self.buttons = [
+            button(0.010, 0.050, "Refresh", self.refresh),
+            button(0.065, 0.050, "Save PNG", self.save),
+            button(0.125, 0.020, "<", lambda: self.step(-1)),
+            button(0.150, 0.020, ">", lambda: self.step(+1)),
+        ]
+        self.status = bar.text(0.180, 0.5, "", va="center", fontsize=10)
+
+        self.refresh()
+
+    def set_status(self, text):
+        print(text)
+        self.status.set_text(text)
+        self.fig.canvas.draw_idle()
+
+    def redraw(self):
+        """Draw the current pulse of the data already loaded (no file read)."""
+        self.plots.clear()
+        draw(self.plots, self.data, self.pulse)
+        self.set_status(f"Pulse {self.pulse} of 0-{self.data.shape[0] - 1}    {self.info}")
+
+    def refresh(self):
+        try:
+            data, header = load(self.path)
+        except (OSError, ValueError) as e:
+            # Keep the old plots on screen, e.g. when trxd is still writing the file
+            self.set_status(f"Reload failed: {e}")
+            return
+        self.data = data
+        # The new file may have fewer pulses than the old one
+        self.pulse = max(0, min(self.pulse, data.shape[0] - 1))
+
+        mtime = datetime.datetime.fromtimestamp(os.path.getmtime(self.path))
+        self.info = f"{self.path}: {describe(data, header)}, written {mtime:%Y-%m-%d %H:%M:%S}"
+        self.redraw()
+
+    def step(self, delta):
+        if self.data is None:
+            return
+        pulse = self.pulse + delta
+        if not 0 <= pulse < self.data.shape[0]:
+            return  # already at the first / last pulse
+        self.pulse = pulse
+        self.redraw()
+
+    def save(self):
+        if self.data is None:
+            self.set_status("Nothing to save")
+            return
+        folder = os.path.dirname(self.path) or "."
+        path = os.path.join(folder, datetime.datetime.now().strftime("xy_%Y%m%d_%H%M%S.png"))
+        save(self.data, self.pulse, path)
+        self.set_status(f"Saved {path}")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Plot data/rx_samples.bin from trxd")
+    parser = argparse.ArgumentParser(
+        description="View data/rx_samples.bin with Refresh, Save PNG and pulse < > buttons")
     parser.add_argument("file", nargs="?", default="data/rx_samples.bin", help="input file")
-    parser.add_argument("--verbose", "-v", action="count", default=0, help="increase verbosity")
-    parser.add_argument("--pulse", type=int, default=2, help="pulse to show in the A-scope")
+    parser.add_argument("--pulse", type=int, default=2, help="pulse to show first")
     parser.add_argument("-o", "--output", nargs="?", const="", default=None,
-                        help="save figure to this file instead of showing it "
+                        help="save a PNG and exit, without opening a window "
                              "(no name: data/xy_YYYYMMDD_hhmmss.png)")
     args = parser.parse_args()
 
-    try:
-        data, header = load(args.file)
-        num_pulses, num_channels, prt_samps = data.shape
-        print(f"{args.file}: {num_pulses} x {num_channels} x {prt_samps}, "
-              f"pulsewidth {header['tx_samps']} samples, "
-              f"TX gain {gains_str(header['tx_gain'])} dB, RX gain {gains_str(header['rx_gain'])} dB")
-
-        if args.output is not None:
+    if args.output is not None:
+        # No window: works where there is no display (MPLBACKEND=Agg in the container)
+        try:
+            data, header = load(args.file)
+            print(f"{args.file}: {describe(data, header)}")
             path = args.output or stamped_name()
             save(data, args.pulse, path)
-            print(f"Saved {path}")
-        else:
-            fig = plt.figure(figsize=FIGSIZE, dpi=DPI, layout="constrained")
-            draw(fig, data, args.pulse)
-            plt.show()
-    except ValueError as e:
-        raise SystemExit(str(e))
+        except ValueError as e:
+            raise SystemExit(str(e))
+        print(f"Saved {path}")
+        return
+
+    viewer = Viewer(args.file, args.pulse)  # noqa: F841 (keeps the buttons alive)
+    plt.show()
 
 
 if __name__ == "__main__":

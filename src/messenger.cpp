@@ -57,8 +57,7 @@ void messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_active)
 
     for (size_t ch = 0; ch < num_channels; ch++) {
         // Report the count of each type of event for each channel
-        std::cout << boost::format(
-                         "[%s] TX ch %u: burst ACKs = %u, underflow = %u, seq_error = %u, late = %u") %
+        std::cout << boost::format("[%s] TX ch %u: burst ACKs = %u, underflow = %u, seq_error = %u, late = %u") %
                          NOW() % ch % ack_count[ch] % underflow_count[ch] % seq_error_count[ch] % late_count[ch]
                   << std::endl;
     }

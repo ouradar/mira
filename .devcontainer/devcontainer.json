@@ -11,6 +11,10 @@
     "UHD_CUSTOM_ENV_ARGS": "type=n3xx,mgmt_addr=192.168.21.109,addr=192.168.10.2,master_clock_rate=125e6"
   },
   "remoteUser": "vscode",
+  // Mount the repo at the same path as on the host: Claude Code files sessions and memory
+  // under ~/.claude/projects/<path with / replaced by ->, so matching paths share the history
+  "workspaceMount": "source=${localWorkspaceFolder},target=${localWorkspaceFolder},type=bind",
+  "workspaceFolder": "${localWorkspaceFolder}",
   // Share the host's Claude Code config/credentials with the container
   "mounts": [
     "source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind,consistency=cached",

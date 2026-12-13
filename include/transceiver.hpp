@@ -3,7 +3,6 @@
 #include "config.hpp"
 #include <uhd/usrp/multi_usrp.hpp>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -48,43 +47,35 @@ class transceiver {
 
     double tx_rate_ = 0.0;  // set by setup()
     double rx_rate_ = 0.0;  // set by setup()
-    uhd::time_spec_t t0;    // device time of the first pulse, set by start()
+    uhd::time_spec_t t0;    // set by start()
 
     std::atomic<bool> want_active{false};
 
-    // Host steady_clock time (ns) at device time 0, for host_time(). start() seeds it;
-    // receiver() keeps it current, because the two clocks drift apart by a few ppm.
-    mutable std::atomic<int64_t> host_ns_at_dev_zero{0};
-
-    // Pulse ring: depth slots of num_channels x prt_samps(), channel-major. receiver()
-    // publishes pulse k by storing k + 1 in rx_pulse_count (release); readers check the
-    // count again after reading (seqlock), see tx_power_dbfs().
-    static constexpr size_t depth          = 64;
-    static constexpr size_t capture_pulses = 16;
-    static constexpr size_t num_channels   = 2;
+    // The device clock, as seen in the RX stream: the tick (RX sample count since t_rx)
+    // after the last sample received, 0 before the first. receiver() stores it after every
+    // recv(). Unlike rx_pulse_count it also advances over gaps, so it always follows the
+    // device. transmitter() and trigger() pace themselves on it (see wait_for_tick()).
     mutable std::vector<std::complex<float>> rx_pulses;
     mutable std::atomic<uint64_t> rx_pulse_count{0};
+    mutable std::atomic<int64_t> rx_tick{0};
+
+    // Set by receiver() once its timed stream command is issued; trigger() waits for it. The
+    // radio executes its command queue in order, so a stream command queued behind the
+    // trigger's first GPIO edges (timed up to 8 pulses after t0) would run after its own
+    // time: ERROR_CODE_LATE_COMMAND, and RX never starts.
+    mutable std::atomic<bool> rx_stream_issued{false};
+
+    // Pulse ring: capacity slots of num_channels x prt_samps(), channel-major. receiver()
+    // publishes pulse k by storing k + 1 in rx_pulse_count (release); readers check the
+    // count again after reading (seqlock), see tx_power_dbfs().
+    static constexpr size_t capacity     = 64;
+    static constexpr size_t num_pulses   = 16;
+    static constexpr size_t num_channels = 2;
+
     std::vector<std::thread> threads;
 
     // Start of the ring slot of pulse k
-    std::complex<float>* rx_slot(uint64_t k) const { return &rx_pulses[(k % depth) * num_channels * prt_samps()]; }
-
-    static int64_t steady_ns() {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count();
-    }
-
-    // Seconds and fraction stay apart until the end: no precision lost on a long run
-    static int64_t to_ns(const uhd::time_spec_t& t) {
-        return int64_t(t.get_full_secs()) * 1'000'000'000 + std::llround(t.get_frac_secs() * 1e9);
-    }
-
-    std::chrono::steady_clock::time_point host_time(const uhd::time_spec_t& t) const {
-        // relaxed: the offset does not publish other data
-        const int64_t ns = host_ns_at_dev_zero.load(std::memory_order_relaxed) + to_ns(t);
-        return std::chrono::steady_clock::time_point(
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(ns)));
-    }
+    std::complex<float>* rx_slot(uint64_t k) const { return &rx_pulses[(k % capacity) * num_channels * prt_samps()]; }
 
     static double checked_rate(double rate) {
         if (rate <= 0.0) {
@@ -98,8 +89,10 @@ class transceiver {
     void receiver() const;
     void trigger() const;
     void monitor() const;
+    // void controller() const;
 
     // Convenience functions
+    bool wait_for_tick(int64_t tick) const;
     double snap_lowband_lo(double freq, size_t ch, bool tx) const;
     bool tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) const;
     bool copy_latest_pulses(size_t count, std::vector<std::complex<float>>& out, uint64_t& first) const;

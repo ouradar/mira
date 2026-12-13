@@ -3,11 +3,11 @@
 [![x][release-icon]][release-link]
 [![x][license-icon]][license-link]
 
-_RadarKit UHD Relay Interface_
+_RadarKit USRP Relay Interface_
 
 This is a work in progress.
 
-Digital transceiver daemon software to interact with RadarKit, UHD USRP-N310
+Digital transceiver daemon software to interact with RadarKit and the USRP-N310 through UHD 4.9
 
 Update 2026/12/12: It can transmit, receive, and generate 4 identical trigger signals that line up with TX & RX.
 
@@ -25,9 +25,8 @@ trxd --version --duration 10
 
 ## Utilities
 
-- `rigol_shot.py` can be used to get a screenshot of the scope
-- `plot_rx.py` to plot the first N pulses collected by the transceiver
-- `view_rx.py` to view the first N pulses interactively
+- `util/rigol-shot.py` can be used to get a screenshot of the scope
+- `util/view-rx.py` to view the pulses captured by the transceiver, interactively or as a PNG
 
 ## Some Useful Commands
 

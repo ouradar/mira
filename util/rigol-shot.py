@@ -1,7 +1,7 @@
 """Grab a screenshot from the Rigol scope and save it as PNG.
 
-    python3 rigol_shot.py [IP]          # capture from the scope (default 192.168.21.142)
-    python3 rigol_shot.py FILE.bmp ...  # convert BMP files saved earlier to PNG
+    python3 rigol-shot.py [IP]          # capture from the scope (default 192.168.21.142)
+    python3 rigol-shot.py FILE.bmp ...  # convert BMP files saved earlier to PNG
 
 The scope sends an 8-bit palette BMP. It is converted to PNG with only the
 standard library (struct + zlib), so no Pillow or ImageMagick is needed.

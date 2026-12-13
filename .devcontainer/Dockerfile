@@ -14,7 +14,16 @@ RUN apt update && \
     ssh net-tools inetutils-ping libnss-mdns \
     libuhd-dev uhd-host libboost-program-options-dev \
     # dependencies for RadarKit
-    libfftw3-dev libnetcdf-dev libssl-dev libarchive-dev && \
+    libfftw3-dev libnetcdf-dev libssl-dev libarchive-dev \
+    # dependencies to build UHD 4.9 from source (below)
+    cmake ninja-build python3-mako python3-numpy python3-requests python3-ruamel.yaml \
+    libboost-chrono-dev libboost-date-time-dev libboost-filesystem-dev \
+    libboost-serialization-dev libboost-system-dev libboost-test-dev libboost-thread-dev \
+    libusb-1.0-0-dev \
+    # Python for util/view-rx.py
+    python3-matplotlib python3-pip \
+    # clang-format, for the code style in .clang-format (clang-format -i src/*.cpp include/*.hpp)
+    clang-format && \
     rm -rf /var/lib/apt/lists/* ; \
     # misc setup
     chown -R vscode:vscode /home/vscode && \
@@ -29,14 +38,7 @@ RUN apt update && \
 #   UHD tools:  source /opt/uhd-4.9/setup.sh
 ARG UHD_ALT_VERSION=4.9.0.0
 ARG UHD_ALT_PREFIX=/opt/uhd-4.9
-RUN apt update && \
-    apt install -y --no-install-recommends \
-    cmake ninja-build python3-mako python3-numpy python3-requests python3-ruamel.yaml \
-    libboost-chrono-dev libboost-date-time-dev libboost-filesystem-dev \
-    libboost-serialization-dev libboost-system-dev libboost-test-dev libboost-thread-dev \
-    libusb-1.0-0-dev && \
-    rm -rf /var/lib/apt/lists/* && \
-    git clone --depth 1 --branch v${UHD_ALT_VERSION} https://github.com/EttusResearch/uhd.git /tmp/uhd && \
+RUN git clone --depth 1 --branch v${UHD_ALT_VERSION} https://github.com/EttusResearch/uhd.git /tmp/uhd && \
     cmake -S /tmp/uhd/host -B /tmp/uhd/host/build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=${UHD_ALT_PREFIX} \
@@ -57,24 +59,6 @@ RUN apt update && \
     "export LD_LIBRARY_PATH=${UHD_ALT_PREFIX}/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" \
     > ${UHD_ALT_PREFIX}/setup.sh
 
-# Python for plot_rx.py: matplotlib from apt, blib-py (the plot theme) from PyPI.
-# Its own layer after the UHD build, so changing it does not rebuild UHD.
-# Ubuntu 24.04 marks the system Python as externally managed (PEP 668), hence
-# --break-system-packages; pip keeps apt's numpy and matplotlib, which already satisfy blib-py.
-RUN apt update && \
-    apt install -y --no-install-recommends python3-matplotlib python3-pip && \
-    rm -rf /var/lib/apt/lists/* && \
-    pip3 install --no-cache-dir --break-system-packages blib-py
-
-# clang-format, for the code style in .clang-format (clang-format -i src/*.cpp include/*.hpp).
-# Its own layer after the UHD build, so adding it does not rebuild UHD.
-RUN apt update && \
-    apt install -y --no-install-recommends clang-format && \
-    rm -rf /var/lib/apt/lists/*
-
-# RUN echo "net.core.rmem_default=33554432" >> /etc/sysctl.conf && \
-#     echo "net.core.rmem_max=33554432" >> /etc/sysctl.conf && \
-#     echo "net.core.wmem_default=33554432" >> /etc/sysctl.conf && \
-#     echo "net.core.wmem_max=33554432" >> /etc/sysctl.conf
+RUN pip3 install --no-cache-dir --break-system-packages blib-py
 
 CMD ["/opt/run.sh"]
