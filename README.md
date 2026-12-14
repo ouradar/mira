@@ -26,7 +26,7 @@ trxd --version --duration 10
 ## Utilities
 
 - `util/rigol-shot.py` can be used to get a screenshot of the scope
-- `util/view-rx.py` to view the pulses captured by the transceiver, interactively or as a PNG
+- `util/dataview.py` to view the pulses captured by the transceiver, interactively or as a PNG
 
 ## Some Useful Commands
 

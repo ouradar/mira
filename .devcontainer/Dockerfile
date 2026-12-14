@@ -20,7 +20,7 @@ RUN apt update && \
     libboost-chrono-dev libboost-date-time-dev libboost-filesystem-dev \
     libboost-serialization-dev libboost-system-dev libboost-test-dev libboost-thread-dev \
     libusb-1.0-0-dev \
-    # Python for util/view-rx.py
+    # Python for util/dataview.py
     python3-matplotlib python3-pip \
     # clang-format, for the code style in .clang-format (clang-format -i src/*.cpp include/*.hpp)
     clang-format && \

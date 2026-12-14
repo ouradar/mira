@@ -3,7 +3,7 @@
 Viewer for data/rx_samples.bin, the capture trxd writes, with these buttons:
 
     Refresh    reload the file and redraw (run trxd again, then click this)
-    Save PNG   save what is on screen as xy_YYYYMMDD_hhmmss.png, next to the input file
+    Save PNG   save what is on screen as dataview_YYYYMMDD_hhmmss.png, next to the input file
     <  >       show the previous / next pulse in the I/Q and power plots
 
 The window is 1920 x 1080, button bar included. The PNG is 1920 x 1080, without buttons.
@@ -17,11 +17,11 @@ then complex64 samples, one block per pulse:
 so it reshapes to (num_pulses, num_channels, prt_samps).
 
 Usage:
-    python3 util/view-rx.py                    # view data/rx_samples.bin
-    python3 util/view-rx.py --pulse 3          # start at pulse 3
-    python3 util/view-rx.py other.bin
-    python3 util/view-rx.py -o                 # no window: save data/xy_YYYYMMDD_hhmmss.png
-    python3 util/view-rx.py -o rx.png          # no window: save rx.png
+    python3 util/dataview.py                    # view data/rx_samples.bin
+    python3 util/dataview.py --pulse 3          # start at pulse 3
+    python3 util/dataview.py other.bin
+    python3 util/dataview.py -o                 # no window: save data/dataview_YYYYMMDD_hhmmss.png
+    python3 util/dataview.py -o rx.png          # no window: save rx.png
 """
 
 import os
@@ -58,9 +58,13 @@ def load(path):
         if gains.size < 2 * num_channels:
             raise ValueError(f"{path}: header is incomplete (file still being written?)")
         samples = np.fromfile(f, dtype=np.complex64)
-    header = dict(num_channels=num_channels, prt_samps=prt_samps, tx_samps=tx_samps,
-                  tx_gain=[float(g) for g in gains[:num_channels]],
-                  rx_gain=[float(g) for g in gains[num_channels:]])
+    header = dict(
+        num_channels=num_channels,
+        prt_samps=prt_samps,
+        tx_samps=tx_samps,
+        tx_gain=[float(g) for g in gains[:num_channels]],
+        rx_gain=[float(g) for g in gains[num_channels:]],
+    )
 
     block = num_channels * prt_samps
     if block == 0 or samples.size % block:
@@ -79,9 +83,11 @@ def gains_str(gains):
 def describe(data, header):
     """One line about a capture: shape, pulse width and gains."""
     num_pulses, num_channels, prt_samps = data.shape
-    return (f"{num_pulses} x {num_channels} x {prt_samps}, "
-            f"pulsewidth {header['tx_samps']} samples, "
-            f"TX gain {gains_str(header['tx_gain'])} dB, RX gain {gains_str(header['rx_gain'])} dB")
+    return (
+        f"{num_pulses} x {num_channels} x {prt_samps}, "
+        f"pulsewidth {header['tx_samps']} samples, "
+        f"TX gain {gains_str(header['tx_gain'])} dB, RX gain {gains_str(header['rx_gain'])} dB"
+    )
 
 
 def draw(fig, data, pulse):
@@ -92,7 +98,7 @@ def draw(fig, data, pulse):
 
     n = np.arange(prt_samps)
     power_db = 20 * np.log10(np.abs(data) + 1e-12)  # dB full scale (1.0 = 0 dBFS)
-    phase_deg = np.degrees(np.angle(data))           # -180 to 180 deg
+    phase_deg = np.degrees(np.angle(data))  # -180 to 180 deg
 
     # sharex=True gives every plot the same x limits and ticks, and hides the tick
     # labels of all but the bottom row (only the bottom row gets an xlabel below)
@@ -116,16 +122,23 @@ def draw(fig, data, pulse):
         ax = axes[1, c]
         ax.plot(n, power_db[pulse, c])
         ax.set_title(f"Ch {c}: Power: Pulse {pulse}")
-        ax.set_ylim(-96, 0)
+        ax.set_ylim(-90, 0)
         ax.set_ylabel("Power (dBFS)")
         ax.grid()
 
         # Pulse vs time image of the phase of all pulses. The phase wraps at
         # +/-180 deg, so use a cyclic colormap: both ends are the same color.
         ax = axes[2, c]
-        im = ax.imshow(phase_deg[:, c], aspect="auto", origin="lower", cmap="twilight",
-                       extent=[0, prt_samps - 1, -0.5, num_pulses - 0.5],
-                       vmin=-180, vmax=180, interpolation='nearest')
+        im = ax.imshow(
+            phase_deg[:, c],
+            aspect="auto",
+            origin="lower",
+            cmap="twilight",
+            extent=[0, prt_samps - 1, -0.5, num_pulses - 0.5],
+            vmin=-180,
+            vmax=180,
+            interpolation="nearest",
+        )
         ax.set_title(f"Ch {c}: Phase: All pulses")
         ax.set_ylabel("Pulse")
         ax.yaxis.set_major_locator(MaxNLocator(integer=True))  # pulse numbers are whole
@@ -133,9 +146,16 @@ def draw(fig, data, pulse):
 
         # Pulse vs time image of all pulses
         ax = axes[3, c]
-        im = ax.imshow(power_db[:, c], aspect="auto", origin="lower", cmap="viridis",
-                       extent=[0, prt_samps - 1, -0.5, num_pulses - 0.5],
-                       vmin=-96, vmax=0, interpolation='nearest')
+        im = ax.imshow(
+            power_db[:, c],
+            aspect="auto",
+            origin="lower",
+            cmap="viridis",
+            extent=[0, prt_samps - 1, -0.5, num_pulses - 0.5],
+            vmin=-96,
+            vmax=0,
+            interpolation="nearest",
+        )
         ax.set_title(f"Ch {c}: Power: All pulses")
         ax.set_xlabel("Gate Index")
         ax.set_ylabel("Pulse")
@@ -144,8 +164,8 @@ def draw(fig, data, pulse):
 
 
 def stamped_name():
-    """Default PNG name: data/xy_YYYYMMDD_hhmmss.png"""
-    return datetime.datetime.now().strftime(r"data/xy_%Y%m%d_%H%M%S.png")
+    """Default PNG name: data/dataview_YYYYMMDD_hhmmss.png"""
+    return datetime.datetime.now().strftime(r"data/dataview_%Y%m%d_%H%M%S.png")
 
 
 def save(data, pulse, path):
@@ -177,8 +197,7 @@ class Viewer:
         # where they are. The rect is [left, bottom, width, height] in bar fractions.
         # Dark buttons: the default light gray is unreadable with the dark theme's white text
         def button(left, width, label, callback):
-            b = Button(bar.add_axes([left, 0.15, width, 0.7]), label,
-                       color="0.25", hovercolor="0.4")
+            b = Button(bar.add_axes([left, 0.15, width, 0.7]), label, color="0.25", hovercolor="0.4")
             b.on_clicked(lambda _: callback())
             return b
 
@@ -234,19 +253,25 @@ class Viewer:
             self.set_status("Nothing to save")
             return
         folder = os.path.dirname(self.path) or "."
-        path = os.path.join(folder, datetime.datetime.now().strftime("xy_%Y%m%d_%H%M%S.png"))
+        path = os.path.join(folder, datetime.datetime.now().strftime("dataview_%Y%m%d_%H%M%S.png"))
         save(self.data, self.pulse, path)
         self.set_status(f"Saved {path}")
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="View data/rx_samples.bin with Refresh, Save PNG and pulse < > buttons")
+        description="View data/rx_samples.bin with Refresh, Save PNG and pulse < > buttons"
+    )
     parser.add_argument("file", nargs="?", default="data/rx_samples.bin", help="input file")
     parser.add_argument("--pulse", type=int, default=2, help="pulse to show first")
-    parser.add_argument("-o", "--output", nargs="?", const="", default=None,
-                        help="save a PNG and exit, without opening a window "
-                             "(no name: data/xy_YYYYMMDD_hhmmss.png)")
+    parser.add_argument(
+        "-o",
+        "--output",
+        nargs="?",
+        const="",
+        default=None,
+        help="save a PNG and exit, without opening a window " "(no name: data/dataview_YYYYMMDD_hhmmss.png)",
+    )
     args = parser.parse_args()
 
     if args.output is not None:

@@ -910,7 +910,7 @@ bool transceiver::copy_latest_pulses(size_t count, std::vector<std::complex<floa
     return false;
 }
 
-// Saves the latest num_pulses pulses to path, replacing the file. util/view-rx.py
+// Saves the latest num_pulses pulses to path, replacing the file. util/dataview.py
 // reads it. Layout, little-endian:
 //   header, 24 + 16 x num_channels bytes (56 for 2 channels):
 //     uint64 num_channels, uint64 prt_samps, uint64 tx_samps (pulse_samps),
