@@ -16,11 +16,20 @@ CPPFLAGS += -Wall -Wextra
 
 LDFLAGS = -L/lib/aarch64-linux-gnu -Wl,-whole-archive -luhd -Wl,-no-whole-archive -lboost_program_options -lpthread
 
+# Objects go in $(BUILD).
+BUILD = build
+
+# macOS
+ifeq ($(KERNEL),Darwin)
+BREW_PREFIX := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)
+BUILD = build/darwin
+LDFLAGS = -luhd -L$(BREW_PREFIX)/lib -lboost_program_options -lpthread
+CPPFLAGS += -I$(BREW_PREFIX)/include
+endif
+
 # UHD to build against. Default: UHD 4.9 in /opt/uhd-4.9, matching the N310 (the 4.10/4.11
-# N3xx FPGA cannot drive front-panel GPIO from the radio). Use the system UHD with
-# "make UHD_PREFIX=". Add -B when switching, since make does not track the UHD in use.
-# The prefix's headers and library take precedence over the system UHD, and the rpath
-# makes the programs load that library at run time without setting LD_LIBRARY_PATH.
+# N3xx FPGA cannot drive front-panel GPIO from the radio). While waiting for 4.11.1, we
+# using the 4.9 that has GPIO working
 UHD_PREFIX ?= /opt/uhd-4.9
 ifneq ($(UHD_PREFIX),)
 CFLAGS := -I$(UHD_PREFIX)/include $(CFLAGS)
@@ -36,17 +45,28 @@ EXAMPLE_C_PROGS = examples/rx_samples_c examples/tx_samples_c
 EXAMPLE_CPP_PROGS = examples/benchmark_rate
 EXAMPLES = $(EXAMPLE_C_PROGS) $(EXAMPLE_CPP_PROGS)
 
-.PHONY: all examples clean showinfo
+.PHONY: all examples clean showinfo FORCE
 
+# all must stay the first target: a plain "make" builds the first target in the file.
 all: showinfo $(C_PROGS) $(CPP_PROGS) $(EXAMPLES)
 
 examples: $(EXAMPLES)
+
+# build/.platform holds the name of the OS that last linked the programs. Every program
+# depends on it, and it is rewritten only when that name changes, so the first make after
+# switching between macOS and the dev container relinks the programs (a program from the
+# other OS can be newer than this OS's objects, and make would keep it otherwise).
+PLATFORM = build/.platform
+
+$(PLATFORM): FORCE
+	@mkdir -p build
+	@if [ "$$(cat $@ 2>/dev/null)" != "$(KERNEL)" ]; then echo "$(KERNEL)" > $@; fi
 
 clean:
 	@echo "\033[38;5;203mCleaning...\033[0m"
 	@echo "\033[38;5;203mRemoving $(C_PROGS) $(CPP_PROGS) $(EXAMPLES)\033[0m"
 	@rm -f $(C_PROGS) $(CPP_PROGS) $(EXAMPLES)
-	@rm -rf build
+	@rm -f $(BUILD)/*.o $(BUILD)/*.d
 
 showinfo:
 	@echo $(EFLAG) "\033[0m\
@@ -56,6 +76,7 @@ showinfo:
 	MACHINE = \033[38;5;226m$(MACHINE)\033[0m\n\
 	BRANCH = \033[38;5;208m$(BRANCH)\033[0m\n\
 	CPUS = \033[38;5;203m$(CPUS)\033[0m\n\
+	BUILD = \033[38;5;141m$(BUILD)\033[0m\n\
 	CFLAGS = \033[38;5;141m$(CFLAGS)\033[0m\n\
 	CPPFLAGS = \033[38;5;141m$(CPPFLAGS)\033[0m\n\
 	UHD_PREFIX = \033[38;5;141m$(or $(UHD_PREFIX),system)\033[0m\n\
@@ -64,29 +85,29 @@ showinfo:
 	EXAMPLES = \033[38;5;45m$(EXAMPLES)\033[0m\n\
 	"
 
-$(C_PROGS): %: src/%.c
+$(C_PROGS): %: src/%.c $(PLATFORM)
 	@echo "\033[38;5;45m$@\033[0m"
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 # trxd is built from several sources. Each compiles to build/<name>.o; -MMD -MP also
 # writes build/<name>.d, which lists the headers the object depends on, so editing a
 # header in include/ recompiles the sources that use it.
-TRXD_OBJS = $(addprefix build/,trxd.o config.o transceiver.o messenger.o)
+TRXD_OBJS = $(addprefix $(BUILD)/,trxd.o config.o transceiver.o messenger.o)
 
-trxd: $(TRXD_OBJS)
+trxd: $(TRXD_OBJS) $(PLATFORM)
 	@echo "\033[38;5;45m$@\033[0m"
-	$(CPP) -o $@ $^ $(LDFLAGS)
+	$(CPP) -o $@ $(TRXD_OBJS) $(LDFLAGS)
 
-build/%.o: src/%.cpp
-	@mkdir -p build
+$(BUILD)/%.o: src/%.cpp
+	@mkdir -p $(BUILD)
 	$(CPP) $(CPPFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(TRXD_OBJS:.o=.d)
 
-$(EXAMPLE_C_PROGS): examples/%: examples/%.c
+$(EXAMPLE_C_PROGS): examples/%: examples/%.c $(PLATFORM)
 	@echo "\033[38;5;45m$@\033[0m"
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 
-$(EXAMPLE_CPP_PROGS): examples/%: examples/%.cpp
+$(EXAMPLE_CPP_PROGS): examples/%: examples/%.cpp $(PLATFORM)
 	@echo "\033[38;5;45m$@\033[0m"
 	$(CPP) $(CPPFLAGS) -o $@ $< $(LDFLAGS)

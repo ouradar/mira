@@ -12,10 +12,6 @@
   // so a throwaway privileged container sets them there before every start (the VM resets them
   // when Docker restarts); with --network=host the dev container sees the VM's values.
   "initializeCommand": "docker run --rm --privileged --network=host alpine sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432",
-  // Set environment variables inside the Devcontainer to assist UHD discovery
-  "containerEnv": {
-    "UHD_CUSTOM_ENV_ARGS": "type=n3xx,mgmt_addr=192.168.21.109,addr=192.168.10.2,master_clock_rate=125e6"
-  },
   "remoteUser": "vscode",
   // Mount the repo at the same path as on the host: Claude Code files sessions and memory
   // under ~/.claude/projects/<path with / replaced by ->, so matching paths share the history

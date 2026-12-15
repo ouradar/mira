@@ -8,7 +8,7 @@ all:
 	$(CC) compose up --build -d
 
 attach:
-	$(CC) exec -it uhd-ruri bash
+	$(CC) exec -it uhd-mira bash
 
 build:
 	$(CC) build $(CFLAGS) --no-cache .

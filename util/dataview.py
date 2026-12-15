@@ -2,9 +2,13 @@
 """
 Viewer for data/rx_samples.bin, the capture trxd writes, with these buttons:
 
+    Auto       turn auto refresh on / off (on by default, --no-auto starts with it off)
     Refresh    reload the file and redraw (run trxd again, then click this)
-    Save PNG   save what is on screen as dataview_YYYYMMDD_hhmmss.png, next to the input file
     <  >       show the previous / next pulse in the I/Q and power plots
+    Save PNG   save what is on screen as dataview_YYYYMMDD_hhmmss.png, next to the input file
+
+With auto refresh on, the file is reloaded on its own when trxd writes a new capture
+(about every 5 s while it runs), and the pulse shown stays the same.
 
 The window is 1920 x 1080, button bar included. The PNG is 1920 x 1080, without buttons.
 
@@ -27,6 +31,7 @@ Usage:
 import os
 import argparse
 import datetime
+import threading
 
 import blib
 import numpy as np
@@ -180,12 +185,57 @@ def save(data, pulse, path):
     fig.savefig(path, dpi="figure", bbox_inches=fig.bbox_inches)
 
 
+def file_stamp(path):
+    """(mtime in ns, size) of path, or None if it does not exist. Changes on every write."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+class FileWatcher(threading.Thread):
+    """Polls a file in the background and sets self.changed when a new version is complete.
+
+    trxd overwrites the file in place, so for a moment it is truncated or half written.
+    A change is reported only once the stamp (mtime, size) has stayed the same for one
+    poll interval, that is when trxd has finished writing it.
+
+    The thread only looks at the file. matplotlib is not thread-safe: every figure must
+    be drawn from the main (GUI) thread, so the viewer polls self.changed from a GUI timer
+    and does the reload and redraw there.
+    """
+
+    def __init__(self, path, interval=0.5):
+        # daemon=True: the program can exit without joining this thread
+        super().__init__(name="file-watcher", daemon=True)
+        self.path = path
+        self.interval = interval
+        self.changed = threading.Event()
+        self.stopping = threading.Event()
+        self.seen = file_stamp(path)  # the version on screen now
+
+    def run(self):
+        last = self.seen
+        # wait() doubles as the sleep, and returns at once when stop() is called
+        while not self.stopping.wait(self.interval):
+            stamp = file_stamp(self.path)
+            if stamp is not None and stamp == last and stamp != self.seen:
+                self.seen = stamp
+                self.changed.set()
+            last = stamp
+
+    def stop(self):
+        self.stopping.set()
+
+
 class Viewer:
-    def __init__(self, path, pulse):
+    def __init__(self, path, pulse, auto=True):
         self.path = path
         self.pulse = pulse
         self.data = None
         self.info = ""
+        self.auto = auto
 
         # The whole window, plots + button bar, is FIGSIZE x DPI = 1920 x 1080 pixels
         self.fig = plt.figure(figsize=FIGSIZE, dpi=DPI, layout="constrained")
@@ -204,14 +254,47 @@ class Viewer:
         # Keep references to the buttons: matplotlib only holds weak references
         # to callbacks, so a button that is garbage collected stops working.
         self.buttons = [
-            button(0.010, 0.050, "Refresh", self.refresh),
-            button(0.065, 0.050, "Save PNG", self.save),
+            button(0.065, 0.050, "Refresh", self.refresh),
             button(0.125, 0.020, "<", lambda: self.step(-1)),
             button(0.150, 0.020, ">", lambda: self.step(+1)),
+            button(0.180, 0.050, "Save PNG", self.save),
         ]
-        self.status = bar.text(0.180, 0.5, "", va="center", fontsize=10)
+        self.auto_button = button(0.010, 0.050, "", self.toggle_auto)
+        self.buttons.append(self.auto_button)
+        self.show_auto()
+        self.status = bar.text(0.240, 0.5, "", va="center", fontsize=10)
+
+        # Auto refresh: the watcher thread flags a new file, and this timer, which runs
+        # in the GUI thread, picks the flag up and reloads. The watcher runs whether auto
+        # is on or not; with it off the flag just stays set, so turning auto back on
+        # reloads at once if the file changed in the meantime. Keep a reference to the
+        # timer, or it is garbage collected and stops firing.
+        self.watcher = FileWatcher(path)
+        self.watcher.start()
+        self.timer = self.fig.canvas.new_timer(interval=200)  # ms
+        self.timer.add_callback(self.poll_watcher)
+        self.timer.start()
+        self.fig.canvas.mpl_connect("close_event", lambda _: self.watcher.stop())
 
         self.refresh()
+
+    def poll_watcher(self):
+        if self.auto and self.watcher.changed.is_set():
+            self.refresh()
+
+    def show_auto(self):
+        """Label and color the Auto button for the current state (green when on)."""
+        b = self.auto_button
+        b.label.set_text("Auto: On" if self.auto else "Auto: Off")
+        # A Button repaints itself with .color when the mouse leaves it, so set both
+        b.color = "#2e6b3a" if self.auto else "0.25"
+        b.hovercolor = "#3c8a4b" if self.auto else "0.4"
+        b.ax.set_facecolor(b.hovercolor)  # the mouse is on it when it is clicked
+        self.fig.canvas.draw_idle()
+
+    def toggle_auto(self):
+        self.auto = not self.auto
+        self.show_auto()
 
     def set_status(self, text):
         print(text)
@@ -225,6 +308,9 @@ class Viewer:
         self.set_status(f"Pulse {self.pulse} of 0-{self.data.shape[0] - 1}    {self.info}")
 
     def refresh(self):
+        # Whatever the watcher flagged is loaded now, so a manual Refresh while auto is
+        # off does not leave a stale flag that would reload again when auto is turned on
+        self.watcher.changed.clear()
         try:
             data, header = load(self.path)
         except (OSError, ValueError) as e:
@@ -260,10 +346,11 @@ class Viewer:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="View data/rx_samples.bin with Refresh, Save PNG and pulse < > buttons"
+        description="View data/rx_samples.bin with Refresh, Save PNG, pulse < > and Auto buttons"
     )
     parser.add_argument("file", nargs="?", default="data/rx_samples.bin", help="input file")
     parser.add_argument("--pulse", type=int, default=2, help="pulse to show first")
+    parser.add_argument("--no-auto", action="store_true", help="start with auto refresh off")
     parser.add_argument(
         "-o",
         "--output",
@@ -286,7 +373,7 @@ def main():
         print(f"Saved {path}")
         return
 
-    viewer = Viewer(args.file, args.pulse)  # noqa: F841 (keeps the buttons alive)
+    viewer = Viewer(args.file, args.pulse, auto=not args.no_auto)  # noqa: F841 (keeps the buttons alive)
     plt.show()
 
 
