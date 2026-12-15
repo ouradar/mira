@@ -315,6 +315,10 @@ void transceiver::transmitter() const {
         std::cout << boost::format("[%s] TX queues %d pulses ahead of the RX stream") % NOW() % lead << std::endl;
     }
 
+    // Pulses that could not be sent within 1 s; only the first max_timeout_logs are logged
+    const uint64_t max_timeout_logs = 20;
+    uint64_t send_timeouts          = 0;
+
     uint64_t k = 0;
     while (want_active) {
         if (!wait_for_tick((int64_t(k) - lead) * period_i64)) {
@@ -326,11 +330,39 @@ void transceiver::transmitter() const {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
-        const size_t sent = tx_stream->send(buffs, burst, md, 0.1);
+        // The device buffers ~256 KiB of TX samples per channel (~64k sc16 samples, a bit less
+        // with small bursts because of the packet headers). Only the burst samples take space,
+        // not the idle gaps, so it holds e.g. 331 bursts at decimation 64 but only 50 at
+        // decimation 8 (1282 samples each, 31 ms at 1600 Hz), fewer than lead. When it is
+        // full, send() blocks until the radio plays a burst and frees space, which can be
+        // no sooner than t0 (0.2 s after start()) while the first pulses are queued. So the
+        // device paces this thread, as the command FIFO paces trigger(), and a timeout here
+        // is not a reason to give up on the pulse.
+        //
+        // send() splits a burst into packets of up to get_max_num_samps() (2000) samples and
+        // may return after some of them. The rest goes out as a continuation of the same
+        // burst (no time spec, no start of burst), or the burst would have no end.
+        size_t sent  = 0;
+        int attempts = 0;
+        while (sent < burst && attempts++ < 10) {
+            uhd::tx_metadata_t md_part = md;
+            md_part.start_of_burst     = (sent == 0);
+            md_part.has_time_spec      = (sent == 0);
+            const std::vector<const void*> rest(num_channels, pulse.data() + sent);
+            sent += tx_stream->send(rest, burst - sent, md_part, 0.1);
+        }
         if (sent != burst) {
-            std::cerr << boost::format("[%s] TX send timed out on pulse %u (%u of %u samples)") % NOW() % k % sent %
-                             burst
-                      << std::endl;
+            // A burst started but not ended would hold the stream: end it with an empty packet
+            if (sent > 0) {
+                uhd::tx_metadata_t md_end;
+                md_end.end_of_burst = true;
+                tx_stream->send(buffs, 0, md_end, 0.1);
+            }
+            if (send_timeouts++ < max_timeout_logs) {
+                std::cerr << boost::format("[%s] TX send timed out on pulse %u (%u of %u samples)") % NOW() % k % sent %
+                                 burst
+                          << std::endl;
+            }
         }
         k++;
     }
@@ -341,7 +373,7 @@ void transceiver::transmitter() const {
     async_thread.join();
 
     if (cfg.verbose) {
-        std::cout << boost::format("[%s] TX sent %u pulses") % NOW() % k << std::endl;
+        std::cout << boost::format("[%s] TX sent %u pulses, %u send timeouts") % NOW() % k % send_timeouts << std::endl;
     }
 }
 
@@ -785,8 +817,8 @@ void transceiver::monitor() const {
         uint64_t pulse = 0;
         if (cfg.verbose && tx_power_dbfs(dbfs, pulse)) {
             const double dbm[2] = {dbfs[0] + cfg.rx_dbfs_to_dbm[0], dbfs[1] + cfg.rx_dbfs_to_dbm[1]};
-            std::cout << boost::format("[%s] RX power: %.1f dBFS (%.1f dBm), %.1f dBFS (%.1f dBm)%s") % NOW() %
-                             dbfs[0] % dbm[0] % dbfs[1] % dbm[1] %
+            std::cout << boost::format("[%s] RX power: %.1f dBm (%.1f dBFS), %.1f dBm (%.1f dBFS)%s") % NOW() %
+                             dbm[0] % dbfs[0] % dbm[1] % dbfs[1] %
                              ((dbm[0] > -16 || dbm[1] > -16) ? " (WARNING: max -15 dBm!)" : "")
                       << std::endl;
         }
