@@ -54,7 +54,7 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
         ("verbose", po::value<int>(&cfg.verbose), "Verbose output (0-2). Overrides the preference file.")
         ("args", po::value<std::string>(&cfg.args), "Extra USRP device args, after the ones from the preference file (a key given here wins), e.g. addr=192.168.10.2.")
         ("duration", po::value<double>(&duration)->default_value(duration), "Duration of the test in seconds.")
-        ("no-tx", "Do not transmit: run RX and the trigger only.")
+        ("no-tx", "Do not transmit: run RX only (no trigger either).")
     ;
     // clang-format on
     po::variables_map vm;

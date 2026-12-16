@@ -31,7 +31,7 @@ class config {
     double prf         = 1600.0;   // pulse repetition frequency in Hz
     double pulse_width = 80.0e-6;  // transmit pulse width in seconds
 
-    // Send the TX bursts. false runs RX (and the trigger) only
+    // Send the TX bursts and the trigger's dummy bursts. false runs RX only, without a trigger
     bool tx_enable = true;
 
     // TX gain, one per channel, 0 - 65 dB on the N310. Specified in dB, in 0.5 dB steps.

@@ -54,16 +54,10 @@ class transceiver {
     // The device clock, as seen in the RX stream: the tick (RX sample count since t_rx)
     // after the last sample received, 0 before the first. receiver() stores it after every
     // recv(). Unlike rx_pulse_count it also advances over gaps, so it always follows the
-    // device. transmitter() and trigger() pace themselves on it (see wait_for_tick()).
+    // device. transmitter() paces itself on it (see wait_for_tick()).
     mutable std::vector<std::complex<float>> rx_pulses;
     mutable std::atomic<uint64_t> rx_pulse_count{0};
     mutable std::atomic<int64_t> rx_tick{0};
-
-    // Set by receiver() once its timed stream command is issued; trigger() waits for it. The
-    // radio executes its command queue in order, so a stream command queued behind the
-    // trigger's first GPIO edges (timed up to 8 pulses after t0) would run after its own
-    // time: ERROR_CODE_LATE_COMMAND, and RX never starts.
-    mutable std::atomic<bool> rx_stream_issued{false};
 
     // Pulse ring: capacity slots of num_channels x prt_samps(), channel-major. receiver()
     // publishes pulse k by storing k + 1 in rx_pulse_count (release); readers check the
@@ -71,6 +65,9 @@ class transceiver {
     static constexpr size_t capacity     = 64;
     static constexpr size_t num_pulses   = 16;
     static constexpr size_t num_channels = 2;
+
+    // TX channel of the dummy bursts that drive the ATR trigger (see setup_trigger())
+    static constexpr size_t dummy_channel = 2;
 
     std::vector<std::thread> threads;
 
@@ -87,11 +84,11 @@ class transceiver {
     // Worker threads.
     void transmitter() const;
     void receiver() const;
-    void trigger() const;
     void monitor() const;
     // void controller() const;
 
     // Convenience functions
+    void setup_trigger();
     bool wait_for_tick(int64_t tick) const;
     double snap_lowband_lo(double freq, size_t ch, bool tx) const;
     bool tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) const;
