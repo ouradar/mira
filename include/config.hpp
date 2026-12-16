@@ -77,7 +77,7 @@ class config {
     std::string waveform = "lfm";
 
     // Health monitoring (see monitor()): how often to read the sensors (and to
-    // save a capture to data/rx_samples.bin), and the motherboard temperature above
+    // save a capture to data/rx_samples.mira), and the motherboard temperature above
     // which to warn.
     double sensor_interval = 5.0;   // in seconds
     double temp_limit      = 70.0;  // in deg C

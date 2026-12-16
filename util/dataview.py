@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Viewer for data/rx_samples.bin, the capture trxd writes, with these buttons:
+Viewer for data/rx_samples.mira, the capture trxd writes, with these buttons:
 
     Auto       turn auto refresh on / off (on by default, --no-auto starts with it off)
     Refresh    reload the file and redraw (run trxd again, then click this)
@@ -12,7 +12,8 @@ With auto refresh on, the file is reloaded on its own when trxd writes a new cap
 
 The window is 1920 x 1080, button bar included. The PNG is 1920 x 1080, without buttons.
 
-File layout (little-endian): a 24 + 16 x num_channels byte header (56 for 2 channels)
+File layout (little-endian): a 32 + 16 x num_channels byte header (64 for 2 channels)
+    char magic[4] = "MIRA", uint32 version (1),
     int64 num_channels, int64 prt_samps, int64 tx_samps (samples per TX pulse),
     float64 tx_gain[num_channels] (dB), float64 rx_gain[num_channels] (dB)
 then complex64 samples, one block per pulse:
@@ -21,9 +22,9 @@ then complex64 samples, one block per pulse:
 so it reshapes to (num_pulses, num_channels, prt_samps).
 
 Usage:
-    python3 util/dataview.py                    # view data/rx_samples.bin
+    python3 util/dataview.py                    # view data/rx_samples.mira
     python3 util/dataview.py --pulse 3          # start at pulse 3
-    python3 util/dataview.py other.bin
+    python3 util/dataview.py other.mira
     python3 util/dataview.py -o                 # no window: save data/dataview_YYYYMMDD_hhmmss.png
     python3 util/dataview.py -o rx.png          # no window: save rx.png
 """
@@ -46,6 +47,10 @@ blib.useTheme("dark")
 FIGSIZE = (19.2, 10.8)
 DPI = 100
 
+# The first 4 bytes of every capture, and the layout versions load() can read
+MAGIC = b"MIRA"
+VERSIONS = (1,)
+
 
 def load(path):
     """Read a trxd capture.
@@ -55,6 +60,14 @@ def load(path):
     which are lists with one value (dB) per channel.
     """
     with open(path, "rb") as f:
+        head = f.read(8)
+        if len(head) < 8:
+            raise ValueError(f"{path}: header is incomplete (file still being written?)")
+        if head[:4] != MAGIC:
+            raise ValueError(f"{path}: not a MIRA capture (it does not start with {MAGIC.decode()})")
+        version = int(np.frombuffer(head[4:], dtype="<u4")[0])
+        if version not in VERSIONS:
+            raise ValueError(f"{path}: capture version {version}, this viewer reads {VERSIONS}")
         ints = np.fromfile(f, dtype=np.int64, count=3)
         if ints.size < 3:
             raise ValueError(f"{path}: header is incomplete (file still being written?)")
@@ -197,9 +210,9 @@ def file_stamp(path):
 class FileWatcher(threading.Thread):
     """Polls a file in the background and sets self.changed when a new version is complete.
 
-    trxd overwrites the file in place, so for a moment it is truncated or half written.
-    A change is reported only once the stamp (mtime, size) has stayed the same for one
-    poll interval, that is when trxd has finished writing it.
+    trxd writes a temporary file and renames it over the capture, so the file is always
+    complete. A change is still reported only once the stamp (mtime, size) has stayed the
+    same for one poll interval, in case the file is copied in by something less careful.
 
     The thread only looks at the file. matplotlib is not thread-safe: every figure must
     be drawn from the main (GUI) thread, so the viewer polls self.changed from a GUI timer
@@ -346,9 +359,9 @@ class Viewer:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="View data/rx_samples.bin with Refresh, Save PNG, pulse < > and Auto buttons"
+        description="View data/rx_samples.mira with Refresh, Save PNG, pulse < > and Auto buttons"
     )
-    parser.add_argument("file", nargs="?", default="data/rx_samples.bin", help="input file")
+    parser.add_argument("file", nargs="?", default="data/rx_samples.mira", help="input file")
     parser.add_argument("--pulse", type=int, default=2, help="pulse to show first")
     parser.add_argument("--no-auto", action="store_true", help="start with auto refresh off")
     parser.add_argument(

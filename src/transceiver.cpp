@@ -342,9 +342,10 @@ void transceiver::transmitter() const {
     if (cfg.waveform == "rect") {
         std::fill(pulse.begin(), pulse.begin() + width, std::complex<float>(1.0F, 0.0F));
     } else if (cfg.waveform == "lfm") {
-        // Linear chirp from -0.1 to +0.1 rad/sample
+        // Linear chirp from -omega to +omega rad/sample
+        const double omega = 2 * M_PI * 0.1e6 / tx_rate();
         for (size_t i = 0; i < width; i++) {
-            const double phase = (-0.1 + 0.1 * double(i) / width) * double(i);
+            const double phase = (-omega + omega * double(i) / width) * double(i);
             pulse[i]           = std::complex<float>(std::cos(phase), std::sin(phase));
         }
     } else {
@@ -536,8 +537,8 @@ void transceiver::receiver() const {
     // Printing can block a real-time thread: only the first max_event_logs of each kind
     const size_t max_event_logs = 20;
     int64_t next_tick           = 0;  // tick since t_rx expected for the next sample
-    size_t gap_count            = 0;
     int64_t gap_samps           = 0;  // samples lost in all the gaps
+    size_t gap_count            = 0;
 
     // The first samples arrive at t_rx, so the first recv() must wait at least that long
     double timeout = (t_rx - usrp->get_time_now()).get_real_secs() + 0.1;
@@ -711,7 +712,7 @@ void transceiver::monitor() const {
     while (want_active) {
         if (capture_due && rx_pulse_count.load(std::memory_order_acquire) >= num_pulses) {
             capture_due = false;
-            if (write_capture("data/rx_samples.bin", tx_gain, rx_gain)) {
+            if (write_capture("data/rx_samples.mira", tx_gain, rx_gain)) {
                 captures++;
             } else {
                 warnings++;
@@ -906,15 +907,19 @@ bool transceiver::copy_latest_pulses(size_t count, std::vector<std::complex<floa
     return false;
 }
 
-// Saves the latest num_pulses pulses to path, replacing the file. util/dataview.py
-// reads it. Layout, little-endian:
-//   header, 24 + 16 x num_channels bytes (56 for 2 channels):
+// Saves the latest num_pulses pulses to path (a .mira file), replacing the file.
+// util/dataview.py and the VS Code extension in vscode-mira/ read it. Layout, little-endian:
+//   header, 32 + 16 x num_channels bytes (64 for 2 channels):
+//     char magic[4] = "MIRA", uint32 version = capture_version,
 //     uint64 num_channels, uint64 prt_samps, uint64 tx_samps (pulse_samps),
 //     float64 tx_gain[num_channels] (dB), float64 rx_gain[num_channels] (dB)
 //   then complex64 samples: pulse, channel, range gate
-// Every header field is 8 bytes, so the samples stay aligned.
+// magic + version take 8 bytes and every other header field is 8 bytes, so the
+// samples stay aligned. Bump capture_version whenever the layout changes, and teach
+// the readers the new version.
 bool transceiver::write_capture(const char* path, const std::vector<double>& tx_gain,
                                 const std::vector<double>& rx_gain) const {
+    constexpr uint32_t capture_version = 1;
     std::vector<std::complex<float>> pulses;
     uint64_t first = 0;
     if (!copy_latest_pulses(num_pulses, pulses, first)) {
@@ -924,19 +929,27 @@ bool transceiver::write_capture(const char* path, const std::vector<double>& tx_
         return false;
     }
 
-    FILE* fid = fopen(path, "wb");
+    // Write to a temporary file, then rename it over path. rename() within one file
+    // system is atomic, so a viewer watching path sees either the old capture or the
+    // new one, never a half-written file.
+    const std::string tmp = std::string(path) + ".tmp";
+    FILE* fid             = fopen(tmp.c_str(), "wb");
     if (fid == nullptr) {
-        std::cerr << boost::format("[%s] WARNING: failed to open %s for writing") % NOW() % path << std::endl;
+        std::cerr << boost::format("[%s] WARNING: failed to open %s for writing") % NOW() % tmp << std::endl;
         return false;
     }
+    const char magic[4]      = {'M', 'I', 'R', 'A'};
     const uint64_t header[3] = {num_channels, prt_samps(), pulse_samps()};
-    bool ok                  = fwrite(header, sizeof(header[0]), 3, fid) == 3;
+    bool ok                  = fwrite(magic, 1, 4, fid) == 4;
+    ok &= fwrite(&capture_version, sizeof(capture_version), 1, fid) == 1;
+    ok &= fwrite(header, sizeof(header[0]), 3, fid) == 3;
     ok &= fwrite(tx_gain.data(), sizeof(double), num_channels, fid) == num_channels;
     ok &= fwrite(rx_gain.data(), sizeof(double), num_channels, fid) == num_channels;
     ok &= fwrite(pulses.data(), sizeof(pulses[0]), pulses.size(), fid) == pulses.size();
     ok &= fclose(fid) == 0;
-    if (!ok) {
+    if (!ok || std::rename(tmp.c_str(), path) != 0) {
         std::cerr << boost::format("[%s] WARNING: failed to write %s") % NOW() % path << std::endl;
+        std::remove(tmp.c_str());
         return false;
     }
     if (cfg.verbose > 1) {

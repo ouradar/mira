@@ -1,0 +1,33 @@
+{
+    "name": "mira-capture-viewer",
+    "displayName": "MIRA Capture Viewer",
+    "description": "View the .mira RX captures trxd writes: I/Q, power and phase of every channel, like util/dataview.py",
+    "version": "0.1.1",
+    "publisher": "mira",
+    "private": true,
+    "license": "UNLICENSED",
+    "engines": {
+        "vscode": "^1.84.0"
+    },
+    "categories": [
+        "Visualization"
+    ],
+    "main": "./extension.js",
+    "activationEvents": [
+        "onCustomEditor:mira.capture"
+    ],
+    "contributes": {
+        "customEditors": [
+            {
+                "viewType": "mira.capture",
+                "displayName": "MIRA Capture",
+                "selector": [
+                    {
+                        "filenamePattern": "*.mira"
+                    }
+                ],
+                "priority": "default"
+            }
+        ]
+    }
+}
