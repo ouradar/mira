@@ -1,6 +1,9 @@
 #include "config.hpp"
 #include "common.hpp"
 #include <boost/format.hpp>
+#include <iterator>
+#include <cmath>
+#include <utility>
 #include <boost/program_options.hpp>
 #include <algorithm>
 #include <fstream>
@@ -82,8 +85,8 @@ bool config::read(const std::string& path) {
     opts.add_options()
         ("verbose",            po::value<int>(&verbose))
         ("type",               po::value<std::string>(&type))
-        ("mgmt_addr",          po::value<std::string>(&mgmt_addr))
         ("addr",               po::value<std::string>(&addr))
+        ("mgmt_addr",          po::value<std::string>(&mgmt_addr))
         ("master_clock_rate",  po::value<double>(&master_clock_rate))
         ("args",               po::value<std::string>(&args))
         ("rx_decimation",      po::value<int>(&rx_decimation))
@@ -94,20 +97,8 @@ bool config::read(const std::string& path) {
         ("tx_enable",          po::value<bool>(&tx_enable))
         ("tx_gain",            po::value<std::string>(&tx_gain_text))
         ("rx_gain",            po::value<std::string>(&rx_gain_text))
-        ("rx_delay_2",         po::value<double>(&rx_delay_2))
-        ("rx_delay_4",         po::value<double>(&rx_delay_4))
-        ("rx_delay_8",         po::value<double>(&rx_delay_8))
-        ("rx_delay_16",        po::value<double>(&rx_delay_16))
-        ("rx_delay_32",        po::value<double>(&rx_delay_32))
-        ("rx_delay_64",        po::value<double>(&rx_delay_64))
-        ("rx_delay_128",       po::value<double>(&rx_delay_128))
-        ("trig_delay_2",       po::value<double>(&trig_delay_2))
-        ("trig_delay_4",       po::value<double>(&trig_delay_4))
-        ("trig_delay_8",       po::value<double>(&trig_delay_8))
-        ("trig_delay_16",      po::value<double>(&trig_delay_16))
-        ("trig_delay_32",      po::value<double>(&trig_delay_32))
-        ("trig_delay_64",      po::value<double>(&trig_delay_64))
-        ("trig_delay_128",     po::value<double>(&trig_delay_128))
+        ("rx_offset",          po::value<double>(&rx_offset))
+        ("trig_offset",        po::value<double>(&trig_offset))
         ("waveform",           po::value<std::string>(&waveform))
         ("sensor_interval",    po::value<double>(&sensor_interval))
         ("temp_limit",         po::value<double>(&temp_limit))
@@ -138,50 +129,117 @@ bool config::read(const std::string& path) {
     return true;
 }
 
-bool is_power_of_two(int n) { return n > 0 && (n & (n - 1)) == 0; }
+// The DUC's delay, in seconds, derived from the UHD 4.9 FPGA (fpga/usrp3/lib/rfnoc/duc.v).
+// UHD splits a decimation (interpolation, on TX) N into h half-band stages, one per factor
+// of 2 up to 3 (duc_block_control.cpp), and a CIC for the rest, R = N / 2^h:
+//   - each half-band is a 47-tap symmetric FIR interpolating by 2 (axi_hb47): its group
+//     delay is (47 - 1) / 2 = 23 samples at its output rate, 2^k times the TX rate for
+//     stage k, so 23 x N / 2^k clock ticks;
+//   - the CIC has 4 stages, so 4 (R - 1) + 1 taps at the clock rate: a group delay of
+//     2 (R - 1) ticks.
+// Their register pipelines add clock cycles, not samples, and do not count: the DUC
+// is data-driven, axi_rate_change gives its first output sample the time spec of the
+// burst's first input sample, and the radio plays that output sample at the time spec.
+// The other parts of the TX path (radio, JESD204B, the AD9371, the analog chain) do not
+// depend on the decimation.
+// Group delay is where an impulse comes out. A burst is a step instead, from zero before
+// its first sample to full amplitude at it, and the 50% point of a step sits halfway
+// between those two samples, half a TX sample (N / 2 ticks) earlier. That point is what
+// rx_delay and the trigger use. Checked on 2026-12-17 against the earlier measurements:
+// the TX path in the RX stream (TX at N, RX at 2) was this + 18 to 30 ns for most N
+// (up to 88 ns at N = 50), and the trigger tuned on the scope matched it within ~0.1 us
+// at every N but 32 (0.5 us).
+double config::duc_delay(int decimation) const {
+    int h = 0;
+    int r = decimation;
+    while (h < 3 && r % 2 == 0) {
+        h++;
+        r /= 2;
+    }
+    const double n            = double(decimation);
+    const double cic_tks      = 2.0 * double(r - 1);
+    const double halfband_tks = 23.0 * (1.0 - std::ldexp(1.0, -h)) * n;  // 23 N (1/2 + ... + 1/2^h)
+    return (halfband_tks + cic_tks - n / 2.0) / master_clock_rate;
+}
+
+// The DDC's delay, in seconds, derived from the UHD 4.9 FPGA (fpga/usrp3/lib/rfnoc/ddc.v).
+// The DDC runs the DUC's chain backwards: first the CIC (4 stages, R = N / 2^h, the same split
+// as the DUC, see ddc_block_control.cpp), then the h half-bands, at rates falling by 2:
+//   - the CIC: 4 (R - 1) + 1 taps at the clock rate, a group delay of 2 (R - 1) ticks;
+//   - half-band 1, 47 taps (hbdec1), at 1/R of the clock rate: 23 R ticks;
+//   - half-band 2, 47 taps (hbdec2), at 1/(2R): 23 x 2R ticks;
+//   - half-band 3, 63 taps (hbdec3, longer than the DUC's), at 1/(4R): 31 x 4R ticks.
+// Each RX sample is the filter output computed when the last of its N input samples
+// arrives, but it carries the time spec of the first of them (axi_rate_change stamps an
+// output packet with its first input sample's time). That is N - 1 ticks earlier, so the
+// delay seen in the RX stream is the group delay minus N - 1 ticks.
+// With duc_delay() and rx_offset, this matches the 16 measured delays (both decimations at
+// N) within 0.2 RX samples, 105 ns at most (N = 128); without the N - 1 ticks, the error
+// grows to 1 RX sample at N = 128.
+double config::ddc_delay(int decimation) const {
+    constexpr double halfband_taps[3] = {47.0, 47.0, 63.0};
+    int h                             = 0;
+    int r                             = decimation;
+    while (h < 3 && r % 2 == 0) {
+        r /= 2;
+        h++;
+    }
+    double ticks = 2.0 * double(r - 1);  // the CIC
+    double step  = double(r);            // ticks per sample at the half-band's input
+    for (int k = 0; k < h; k++) {
+        ticks += (halfband_taps[k] - 1.0) / 2.0 * step;
+        step *= 2.0;
+    }
+    return (ticks - double(decimation - 1)) / master_clock_rate;
+}
 
 void config::finalize_delays() {
-    // Validate that decimations are powers of 2
-    if (!is_power_of_two(rx_decimation)) {
-        throw std::invalid_argument(str(boost::format("rx_decimation must be a power of 2, got %d") % rx_decimation));
-    }
-    if (!is_power_of_two(tx_decimation)) {
-        throw std::invalid_argument(str(boost::format("tx_decimation must be a power of 2, got %d") % tx_decimation));
+    // An unsupported decimation is an error, not a warning: the delays are derived for any
+    // decimation, but only checked for these, and a wrong range zero or trigger would not
+    // show, while a warning scrolls by unnoticed while the radar runs. It stops trxd before
+    // the device is opened.
+    const auto check = [](int decimation, const char* which) {
+        if (std::find(std::begin(supported_decimations), std::end(supported_decimations), decimation) !=
+            std::end(supported_decimations)) {
+            return;
+        }
+        std::string list;
+        for (int n : supported_decimations) {
+            list += (list.empty() ? "" : ", ") + std::to_string(n);
+        }
+        throw std::invalid_argument(
+            str(boost::format("%s = %d is not supported. UHD accepts it, but MIRA has not checked its delays. "
+                              "Supported: %s") %
+                which % decimation % list));
+    };
+    check(tx_decimation, "tx_decimation");
+    check(rx_decimation, "rx_decimation");
+
+    // MIRA's rule: RX never samples faster than TX, and every RX sample starts on a TX sample
+    // (TX 8 / RX 8, 16, 32, ...; not TX 8 / RX 2 or 10). The code would handle any pair
+    // (the PRT is a multiple of the lcm of the two, see transceiver::grid_ticks()), but only
+    // these are allowed.
+    if (rx_decimation % tx_decimation != 0) {
+        throw std::invalid_argument(
+            str(boost::format("rx_decimation = %d must be a whole multiple of tx_decimation = %d (e.g. %d, %d, %d)") %
+                rx_decimation % tx_decimation % tx_decimation % (2 * tx_decimation) % (4 * tx_decimation)));
     }
 
-    // Select rx_delay and trig_delay based on rx_decimation
-    switch (rx_decimation) {
-        case 2:
-            rx_delay   = rx_delay_2;
-            trig_delay = trig_delay_2;
-            break;
-        case 4:
-            rx_delay   = rx_delay_4;
-            trig_delay = trig_delay_4;
-            break;
-        case 8:
-            rx_delay   = rx_delay_8;
-            trig_delay = trig_delay_8;
-            break;
-        case 16:
-            rx_delay   = rx_delay_16;
-            trig_delay = trig_delay_16;
-            break;
-        case 32:
-            rx_delay   = rx_delay_32;
-            trig_delay = trig_delay_32;
-            break;
-        case 64:
-            rx_delay   = rx_delay_64;
-            trig_delay = trig_delay_64;
-            break;
-        case 128:
-            rx_delay   = rx_delay_128;
-            trig_delay = trig_delay_128;
-            break;
-        default:
-            throw std::invalid_argument(
-                str(boost::format("rx_decimation %d has no measured delays; measured at 2, 4, 8, 16, 32, 64, 128") %
-                    rx_decimation));
+    // trig_delay: when the dummy burst on TX ch 2 starts, after the pulse's burst. ATR
+    // raises the pin when the radio starts playing the dummy, so the edge follows its time
+    // spec by a fixed latency, while the RF follows the pulse's time spec by the DUC delay
+    // and the fixed path after the radio. The DUC delay at tx_decimation puts the edge at the
+    // 50% point of the RF's rising edge; trig_offset (measured on the scope) is the difference
+    // of the two fixed parts. The dummy burst cannot start before the pulse's burst.
+    trig_delay = duc_delay(tx_decimation) + trig_offset;
+    if (trig_delay < 0.0) {
+        throw std::invalid_argument(
+            str(boost::format("trig_delay = %.3f us is negative: trig_offset = %.3f us is below -%.3f us, the DUC "
+                              "delay at tx_decimation = %d") %
+                (trig_delay * 1e6) % (trig_offset * 1e6) % (duc_delay(tx_decimation) * 1e6) % tx_decimation));
     }
+
+    // rx_delay is the TX path, the leakage into RX, then the RX path. Only the DUC depends
+    // on tx_decimation and only the DDC on rx_decimation; rx_offset is the rest.
+    rx_delay = rx_offset + duc_delay(tx_decimation) + ddc_delay(rx_decimation);
 }

@@ -39,7 +39,7 @@ When the layout changes, bump the version in `write_capture()` and update `load(
 ```
 cd vscode-mira
 npx @vscode/vsce package --allow-missing-repository --skip-license
-code --install-extension mira-capture-viewer-0.1.1.vsix
+code --install-extension mira-capture-viewer-0.2.0.vsix
 ```
 
 To work on it: open `vscode-mira/` in VS Code and press F5. To use another viewer for a

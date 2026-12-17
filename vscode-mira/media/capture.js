@@ -2,7 +2,8 @@
 // Reads a .mira capture, the JavaScript twin of load() in util/dataview.py. Keep the two
 // in step with write_capture() in src/transceiver.cpp. Layout, little-endian:
 //   char magic[4] = "MIRA", uint32 version,
-//   int64 num_channels, int64 prt_samps, int64 tx_samps,
+//   int64 num_channels, int64 prt_samps, int64 tx_samps (range gates per pulse, and the
+//   pulse width in range gates: RX samples, also when TX runs at another rate),
 //   float64 tx_gain[num_channels] (dB), float64 rx_gain[num_channels] (dB)
 //   then complex64 samples: pulse, channel, range gate
 (function (root) {
@@ -14,7 +15,7 @@
      * @property {number} version
      * @property {number} numChannels
      * @property {number} prtSamps
-     * @property {number} txSamps samples per TX pulse
+     * @property {number} txSamps pulse width in range gates (RX samples)
      * @property {number[]} txGain dB, one per channel
      * @property {number[]} rxGain dB, one per channel
      * @property {number} numPulses

@@ -377,7 +377,7 @@
 
     function showInfo() {
         if (cap) {
-            setStatus(`Pulse ${pulse} of 0-${cap.numPulses - 1}    ${info}`);
+            setStatus(`${info}`);
         }
     }
 
@@ -478,9 +478,9 @@
                 const p2 = (n) => String(n).padStart(2, "0");
                 const when = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
                 info =
-                    `${msg.name}: ${cap.numPulses} x ${cap.numChannels} x ${cap.prtSamps}, ` +
-                    `pulsewidth ${cap.txSamps} samples, TX gain ${gains(cap.txGain)} dB, ` +
-                    `RX gain ${gains(cap.rxGain)} dB, written ${when}`;
+                    `${cap.numPulses} x ${cap.numChannels} x ${cap.prtSamps}, ` +
+                    `PW ${cap.txSamps} samples, G_t ${gains(cap.txGain)} dB, ` +
+                    `G_r ${gains(cap.rxGain)} dB, ${when}`;
                 draw();
                 showInfo();
                 break;

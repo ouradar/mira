@@ -12,6 +12,7 @@
 #include <functional>
 #include <iostream>
 #include <string>
+#include <tuple>
 
 using namespace std::chrono_literals;
 
@@ -50,14 +51,33 @@ void transceiver::setup() {
     usrp->set_rx_rate(clock_rate / double(cfg.rx_decimation));
     usrp->set_tx_rate(clock_rate / double(cfg.tx_decimation));
 
-    // UHD coerces the rates; the derived values (prt_samps(), ...) use the ones it set
-    tx_rate_ = usrp->get_tx_rate();
-    rx_rate_ = usrp->get_rx_rate();
+    // UHD coerces the rates; the derived values (tx_prt_samps(), ...) use the ones it set
+    tx_rate_    = usrp->get_tx_rate();
+    rx_rate_    = usrp->get_rx_rate();
+    clock_rate_ = clock_rate;
+
+    // The PRT is counted in master clock ticks (see tx_prt_samps()), which needs each rate
+    // to be the clock divided by a whole number. UHD could coerce a rate to one that is not
+    // (or not the decimation asked for): then stop rather than drift.
+    for (const auto& [name, rate, decimation] :
+         {std::make_tuple("TX", tx_rate_, cfg.tx_decimation), std::make_tuple("RX", rx_rate_, cfg.rx_decimation)}) {
+        if (std::abs(rate * double(decimation) - clock_rate) > 1e-3) {
+            throw std::runtime_error(
+                str(boost::format("%s rate %.3f Sps is not the master clock / %d (UHD coerced it)") % name % rate %
+                    decimation));
+        }
+    }
+    if (tx_rate_ != rx_rate_) {
+        std::cout << boost::format("[%s] TX %.6f Msps, RX %.6f Msps: PRT %u TX samples = %u RX samples") % NOW() %
+                         (tx_rate_ / 1e6) % (rx_rate_ / 1e6) % tx_prt_samps() % rx_prt_samps()
+                  << std::endl;
+    }
 
     const double rate      = tx_rate();
     const double best_freq = tune_freq();
-    std::cout << boost::format("[%s] Center frequency %.6f MHz -> %.6f MHz (%d x %.6f Msps)") % NOW() %
-                     (cfg.freq / 1e6) % (best_freq / 1e6) % int(std::lround(best_freq / rate)) % (rate / 1e6)
+    const double freq_unit = clock_rate / double(grid_ticks());
+    std::cout << boost::format("[%s] Center frequency %.6f MHz -> %.6f MHz (%d x %.6f MHz)") % NOW() %
+                     (cfg.freq / 1e6) % (best_freq / 1e6) % int(std::lround(best_freq / freq_unit)) % (freq_unit / 1e6)
               << std::endl;
 
     // UHD splits a tune between the analog LOs and a digital NCO (the "DSP" shift in the
@@ -68,7 +88,7 @@ void transceiver::setup() {
     tune_req.dsp_freq_policy = uhd::tune_request_t::POLICY_MANUAL;
     tune_req.dsp_freq        = 0.0;
 
-    const size_t period = prt_samps();
+    const size_t period = tx_prt_samps();
 
     // TX/RX is the N310's only transmit port; RX2 keeps the receiver off the TX/RX switch.
     // Each AD9371 shares one LO between channels 0 and 1.
@@ -95,12 +115,33 @@ void transceiver::setup() {
                       << std::endl;
         }
 
-        // A frequency error accumulates: pulse k is off by k * error * period / rate cycles
-        const double cycles   = tx_actual * double(period) / rate;
-        const double step_deg = 360.0 * (cycles - std::round(cycles));
-        std::cout << boost::format("[%s] TX ch %u actual %.6f Hz, phase step %.3g deg/pulse (%.3g deg/s)") % NOW() %
-                         ch % tx_actual % step_deg % (step_deg * cfg.prf)
-                  << std::endl;
+        // A frequency error accumulates: pulse k is off by k * error * period / rate cycles.
+        //
+        // The error cannot be read below the resolution of the reported frequency. UHD gives
+        // RF as a double: below 300 MHz it is rfic - lowband, two ~2 GHz doubles, and a double
+        // between 2^30 and 2^31 (1.07 - 2.15 GHz) moves in steps of 2^-22 Hz = 2.4e-7 Hz (one
+        // "ulp", unit in the last place). So an exact tune can read back one ulp off, which
+        // looked like a phase step of 5.4e-8 deg/pulse at 1600 Hz. The synthesizers themselves
+        // land exactly (whole steps of each, see snap_lowband_lo()); only the double rounds.
+        // Within two ulps of the largest LO, report the tune as exact.
+        const double rfic       = usrp->get_tx_lo_freq("rfic", ch);
+        const double resolution = 2.0 * (std::nextafter(rfic, 2.0 * rfic) - rfic);
+        const double error      = tx_actual - best_freq;
+        if (std::abs(error) <= resolution) {
+            std::cout << boost::format(
+                             "[%s] TX ch %u actual %.6f Hz, exact (to the %.2g Hz resolution of the "
+                             "reported value), phase step 0 deg/pulse") %
+                             NOW() % ch % best_freq % resolution
+                      << std::endl;
+        } else {
+            const double cycles   = tx_actual * double(period) / rate;
+            const double step_deg = 360.0 * (cycles - std::round(cycles));
+            std::cout << boost::format(
+                             "[%s] TX ch %u actual %.6f Hz (%+.3g Hz off), phase step %.3g deg/pulse (%.3g "
+                             "deg/s)") %
+                             NOW() % ch % tx_actual % error % step_deg % (step_deg * cfg.prf)
+                      << std::endl;
+        }
 
         // For echoes, what matters is RX == TX: the TX phase then cancels on receive.
         // Tolerance: each value is the difference of two ~2 GHz doubles.
@@ -154,11 +195,12 @@ void transceiver::setup() {
 //     time still executes, at once: an edge at the wrong moment.
 //   ATR (automatic transmit/receive): the FPGA sets the pin from the radio's TX/RX state.
 //     It goes high when the radio starts a burst, but the RF only appears after the TX
-//     path delay (~10.7 us at decimation 64, mostly the DUC filters), so on ch 0 an ATR
+//     path delay (~10.4 us at decimation 64, almost all of it the DUC filters, see
+//     config::duc_delay()), so on ch 0 an ATR
 //     trigger always leads the RF, and that cannot be adjusted.
 // This uses ATR on a channel of its own: TX channel 2 (radio 1, the second AD9371) is not
 // used for the radar, so transmitter() sends it a dummy burst per pulse, starting
-// trig_delay after the pulse and pulse_samps() long. ATR follows the radio's TX state, not
+// trig_delay after the pulse and tx_pulse_samps() long. ATR follows the radio's TX state, not
 // the samples: the pin is high exactly while the radio plays a burst, so the dummy is all
 // zeros and channel 2 radiates nothing (its gain is set to the minimum too, for the LO
 // leakage). The edges come from the TX data path, with the 50 ms TX lead, and a dummy
@@ -215,12 +257,20 @@ void transceiver::start() {
     // throws if setup() was not called
     tx_rate();
 
-    // Margin for the streamers and the GPIO setup in the threads
-    t0 = usrp->get_time_now() + uhd::time_spec_t(0.25);
+    // Margin for the streamers and the GPIO setup in the threads. t0 is then rounded up to a
+    // multiple of grid_ticks(), counted in master clock ticks (8 ns at 125 MHz). A DUC or
+    // DDC at decimation R makes one sample every R ticks; a time spec on a tick between
+    // them is moved to a sample by the radio, and which one it picks is not documented. On
+    // the grid, every TX burst and the RX start land exactly on a sample of both rates, so
+    // where the pulse lands in the RX gates is the same in every run.
+    const double mcr    = clock_rate();
+    const int64_t grid  = grid_ticks();
+    const int64_t ticks = (usrp->get_time_now() + uhd::time_spec_t(0.25)).to_ticks(mcr);
+    t0                  = uhd::time_spec_t::from_ticks((ticks + grid - 1) / grid * grid, mcr);
     std::cout << boost::format("[%s] TX/RX start at device time %.6f s") % NOW() % t0.get_real_secs() << std::endl;
 
-    // No worker runs yet, so the ring can be resized: setup() may have changed prt_samps()
-    rx_pulses.assign(capacity * num_channels * prt_samps(), {0.0F, 0.0F});
+    // No worker runs yet, so the ring can be resized: setup() may have changed rx_prt_samps()
+    rx_pulses.assign(capacity * num_channels * rx_prt_samps(), {0.0F, 0.0F});
     rx_pulse_count = 0;
     rx_tick        = 0;
 
@@ -302,8 +352,9 @@ void transceiver::transmitter() const {
     //   |<--------- burst --------->|
     //   |<----------------------- period ------------------------>|
 
-    const size_t period = prt_samps();
-    const size_t width  = pulse_samps();
+    const size_t period    = tx_prt_samps();
+    const size_t width     = tx_pulse_samps();
+    const size_t rx_period = rx_prt_samps();  // the same PRT, in the RX samples wait_for_tick() counts
 
     if (cfg.verbose > 1) {
         std::cout << boost::format("[%s] Creating the TX streamer...") % NOW() << std::endl;
@@ -385,9 +436,10 @@ void transceiver::transmitter() const {
     // the device, or a stop would wait for every pulse queued far into the future. The lead
     // is counted in pulses: pulse k is queued once the RX stream has reached pulse k - lead
     // (see wait_for_tick()). The first lead pulses are queued right away, before t0.
-    const auto max_lead      = std::chrono::milliseconds(50);
-    const int64_t lead       = std::max<int64_t>(1, std::llround(0.050 * rate / double(period)));
-    const int64_t period_i64 = int64_t(period);
+    const auto max_lead         = std::chrono::milliseconds(50);
+    const int64_t lead          = std::max<int64_t>(1, std::llround(0.050 * rate / double(period)));
+    const int64_t period_i64    = int64_t(period);
+    const int64_t rx_period_i64 = int64_t(rx_period);
     if (cfg.verbose > 1) {
         std::cout << boost::format("[%s] TX queues %d pulses ahead of the RX stream") % NOW() % lead << std::endl;
     }
@@ -440,7 +492,8 @@ void transceiver::transmitter() const {
 
     uint64_t k = 0;
     while (want_active) {
-        if (!wait_for_tick((int64_t(k) - lead) * period_i64)) {
+        // rx_tick counts RX samples: pulse k - lead starts at (k - lead) * rx_period there
+        if (!wait_for_tick((int64_t(k) - lead) * rx_period_i64)) {
             break;  // stopping
         }
         const uhd::time_spec_t t_burst = t0 + uhd::time_spec_t::from_ticks(int64_t(k) * period_i64, rate);
@@ -483,7 +536,9 @@ void transceiver::transmitter() const {
 #pragma region RX
 
 void transceiver::receiver() const {
-    const size_t period = prt_samps();
+    // In RX samples: with rx_decimation != tx_decimation, the PRT has a different number
+    // of samples here than in transmitter()
+    const size_t period = rx_prt_samps();
 
     if (cfg.verbose > 1) {
         std::cout << boost::format("[%s] Creating the RX streamer...") % NOW() << std::endl;
@@ -510,7 +565,7 @@ void transceiver::receiver() const {
     // A pulse's leakage shows up in the RX stream rx_delay after its burst starts (DUC
     // delay, analog path, DDC delay). Counting gates from t_rx = t0 + rx_delay, in whole
     // samples, makes gate 0 range zero.
-    const size_t delay_samps    = rx_delay_samps();
+    const int64_t delay_samps   = rx_delay_samps();
     const uhd::time_spec_t t_rx = t0 + uhd::time_spec_t::from_ticks(int64_t(delay_samps), rate);
 
     // recv() takes one pointer per channel: the channel rows of the current ring slot
@@ -795,7 +850,10 @@ void transceiver::monitor() const {
 // their IFs differ. But only every fifth ADF4351 step lands on the AD9371 grid
 // (6105 Hz = 3276.8 AD9371 steps). Moving the ADF4351 by up to two steps (~12 kHz, far
 // inside the IF filter) onto one of those makes ADF4351 + freq a grid point, as long as
-// freq itself is on the grid. Every multiple of the sample rate (1.953125 MHz) is.
+// freq itself is on the grid. The grid is the master clock / 67092480 = / (2^14 x 4095), so
+// clock / D is on it when D divides 2^14 x 4095: every power of 2 up to 2^14, 10, 20, 40
+// and 80 do, 100 does not (25). tune_freq() then must also be a multiple of clock / 20
+// (6.25 MHz), or the snap fails and setup() warns that RX != TX. 50 MHz works for all.
 //
 // The coerced values UHD returns decide which step works, so nothing depends on the
 // constants above being exact. The LOs are shared, so this retunes both channels.
@@ -839,10 +897,10 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
 
 // TX power of the latest pulse, in dBFS per channel. On ARRC radars, a switch driven by
 // the trigger feeds RX from a coupler at the amplifier output during the pulse, so gates
-// 0 to pulse_samps() - 1 hold the TX pulse. cfg.rx_dbfs_to_dbm converts to dBm.
+// 0 to rx_pulse_samps() - 1 hold the TX pulse. cfg.rx_dbfs_to_dbm converts to dBm.
 bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) const {
-    const size_t period = prt_samps();
-    const size_t width  = std::min(pulse_samps(), period);
+    const size_t period = rx_prt_samps();
+    const size_t width  = std::min(rx_pulse_samps(), period);
 
     for (int k = 0; k < 3; k++) {
         // acquire: pairs with the release in receiver()
@@ -882,7 +940,7 @@ bool transceiver::copy_latest_pulses(size_t count, std::vector<std::complex<floa
     if (count >= capacity) {
         throw std::invalid_argument("copy_latest_pulses: count must be less than capacity");
     }
-    const size_t pulse_size = num_channels * prt_samps();
+    const size_t pulse_size = num_channels * rx_prt_samps();
     out.resize(count * pulse_size);
 
     for (int k = 0; k < 3; k++) {
@@ -911,12 +969,14 @@ bool transceiver::copy_latest_pulses(size_t count, std::vector<std::complex<floa
 // util/dataview.py and the VS Code extension in vscode-mira/ read it. Layout, little-endian:
 //   header, 32 + 16 x num_channels bytes (64 for 2 channels):
 //     char magic[4] = "MIRA", uint32 version = capture_version,
-//     uint64 num_channels, uint64 prt_samps, uint64 tx_samps (pulse_samps),
+//     uint64 num_channels, uint64 prt_samps (rx_prt_samps(): range gates per pulse),
+//     uint64 tx_samps (rx_pulse_samps(): the pulse width in range gates),
 //     float64 tx_gain[num_channels] (dB), float64 rx_gain[num_channels] (dB)
 //   then complex64 samples: pulse, channel, range gate
 // magic + version take 8 bytes and every other header field is 8 bytes, so the
 // samples stay aligned. Bump capture_version whenever the layout changes, and teach
-// the readers the new version.
+// the readers the new version. Both sample counts are in RX samples, also when TX runs at
+// another rate: the readers only see range gates.
 bool transceiver::write_capture(const char* path, const std::vector<double>& tx_gain,
                                 const std::vector<double>& rx_gain) const {
     constexpr uint32_t capture_version = 1;
@@ -939,7 +999,7 @@ bool transceiver::write_capture(const char* path, const std::vector<double>& tx_
         return false;
     }
     const char magic[4]      = {'M', 'I', 'R', 'A'};
-    const uint64_t header[3] = {num_channels, prt_samps(), pulse_samps()};
+    const uint64_t header[3] = {num_channels, rx_prt_samps(), rx_pulse_samps()};
     bool ok                  = fwrite(magic, 1, 4, fid) == 4;
     ok &= fwrite(&capture_version, sizeof(capture_version), 1, fid) == 1;
     ok &= fwrite(header, sizeof(header[0]), 3, fid) == 3;
@@ -954,7 +1014,7 @@ bool transceiver::write_capture(const char* path, const std::vector<double>& tx_
     }
     if (cfg.verbose > 1) {
         std::cout << boost::format("[%s] Saved pulses %u to %u (%u x %u) to %s") % NOW() % first %
-                         (first + num_pulses - 1) % num_channels % prt_samps() % path
+                         (first + num_pulses - 1) % num_channels % rx_prt_samps() % path
                   << std::endl;
     }
     return true;

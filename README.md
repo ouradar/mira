@@ -23,6 +23,29 @@ trxd --duration 10
 trxd --version --duration 10
 ```
 
+## Sampling Rates
+
+The sampling rate is `master_clock_rate / decimation`, set separately for TX (`tx_decimation`) and RX (`rx_decimation`) in `pref.conf`. trxd only accepts the decimations below, the ones with a measured RX delay, and `rx_decimation` must be a whole multiple of `tx_decimation`. The values are for the default `master_clock_rate = 125e6`; the gate spacing is the range covered by one RX sample, c / (2 × rate).
+
+| Decimation | Rate (MHz) | Sample Period (ns) | Gate Spacing (m) |
+|-----------:|-----------:|-------------------:|-----------------:|
+|          2 |       62.5 |                 16 |             2.40 |
+|          4 |      31.25 |                 32 |             4.80 |
+|          6 | 20.8333333 |                 48 |             7.20 |
+|          8 |     15.625 |                 64 |             9.59 |
+|         10 |       12.5 |                 80 |            11.99 |
+|         12 | 10.4166667 |                 96 |            14.39 |
+|         16 |     7.8125 |                128 |            19.19 |
+|         20 |       6.25 |                160 |            23.98 |
+|         24 |  5.2083333 |                192 |            28.78 |
+|         32 |    3.90625 |                256 |            38.37 |
+|         40 |      3.125 |                320 |            47.97 |
+|         50 |        2.5 |                400 |            59.96 |
+|         64 |   1.953125 |                512 |            76.75 |
+|         80 |     1.5625 |                640 |            95.93 |
+|        100 |       1.25 |                800 |           119.92 |
+|        128 |  0.9765625 |               1024 |           153.49 |
+
 ## Utilities
 
 - `util/rigol-shot.py` can be used to get a screenshot of the scope

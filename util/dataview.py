@@ -14,7 +14,8 @@ The window is 1920 x 1080, button bar included. The PNG is 1920 x 1080, without 
 
 File layout (little-endian): a 32 + 16 x num_channels byte header (64 for 2 channels)
     char magic[4] = "MIRA", uint32 version (1),
-    int64 num_channels, int64 prt_samps, int64 tx_samps (samples per TX pulse),
+    int64 num_channels, int64 prt_samps (range gates per pulse), int64 tx_samps (pulse
+    width in range gates), both in RX samples (TX may run at another rate),
     float64 tx_gain[num_channels] (dB), float64 rx_gain[num_channels] (dB)
 then complex64 samples, one block per pulse:
     pulse 0: [ch0: prt_samps][ch1: prt_samps] ... [chN-1: prt_samps]
