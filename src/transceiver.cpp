@@ -200,7 +200,7 @@ void transceiver::setup() {
 //     trigger always leads the RF, and that cannot be adjusted.
 // This uses ATR on a channel of its own: TX channel 2 (radio 1, the second AD9371) is not
 // used for the radar, so transmitter() sends it a dummy burst per pulse, starting
-// trig_delay after the pulse and tx_pulse_samps() long. ATR follows the radio's TX state, not
+// trig_delay() after the pulse and tx_pulse_samps() long. ATR follows the radio's TX state, not
 // the samples: the pin is high exactly while the radio plays a burst, so the dummy is all
 // zeros and channel 2 radiates nothing (its gain is set to the minimum too, for the LO
 // leakage). The edges come from the TX data path, with the 50 ms TX lead, and a dummy
@@ -301,6 +301,9 @@ void transceiver::stop() {
 
 // The device stays open and its clock keeps running, so only t0 is new.
 void transceiver::reconfigure(const config& conf) {
+    // Check the new configuration first: an invalid one throws while the radar keeps
+    // running with the old one.
+    conf.validate();
     stop();
     cfg = conf;
     setup();
@@ -407,13 +410,13 @@ void transceiver::transmitter() const {
     // has its own streamer. A streamer gives all its channels the same time spec and
     // length, so channel 2 cannot join the one of channels 0 and 1: its bursts start later.
     //
-    // The start is t_burst + trig_delay, not rounded to a TX sample: the streamer turns a
+    // The start is t_burst + trig_delay(), not rounded to a TX sample: the streamer turns a
     // time spec into ticks of the radio clock (8 ns at 125 MHz). Whether the burst starts
     // on that tick or on the next sample is to be seen on the scope.
-    if (cfg.trig_delay + double(width) / rate >= double(period) / rate) {
+    if (cfg.trig_delay() + double(width) / rate >= double(period) / rate) {
         throw std::runtime_error(
             str(boost::format("ATR trigger (%.3f us delay + %u samples) does not end within the PRT") %
-                (cfg.trig_delay * 1e6) % width));
+                (cfg.trig_delay() * 1e6) % width));
     }
     uhd::stream_args_t dummy_stream_args("fc32", "sc16");
     dummy_stream_args.channels          = {dummy_channel};
@@ -422,14 +425,16 @@ void transceiver::transmitter() const {
     const std::vector<std::complex<float>> zeros(width, {0.0F, 0.0F});
     if (cfg.verbose) {
         std::cout << boost::format("[%s] TX ch %u sends %u-sample dummy bursts %.3f us after each pulse") % NOW() %
-                         dummy_channel % width % (cfg.trig_delay * 1e6)
+                         dummy_channel % width % (cfg.trig_delay() * 1e6)
                   << std::endl;
     }
 
     std::atomic<bool> message_active(true);
-    std::thread pulse_message_thread([&]() { messenger(tx_stream, message_active); });
+    size_t pulse_acks = 0;  // the fewest ACKs on ch 0 and 1, set when the thread ends
+    size_t dummy_acks = 0;
+    std::thread pulse_message_thread([&]() { pulse_acks = messenger(tx_stream, message_active); });
     uhd::set_thread_name(&pulse_message_thread, "pulse_messenger");
-    std::thread dummy_message_thread([&]() { messenger(dummy_stream, message_active, dummy_channel); });
+    std::thread dummy_message_thread([&]() { dummy_acks = messenger(dummy_stream, message_active, dummy_channel); });
     uhd::set_thread_name(&dummy_message_thread, "dummy_messenger");
 
     // send() returns once the samples are buffered, not sent. Stay about max_lead ahead of
@@ -506,7 +511,7 @@ void transceiver::transmitter() const {
                       << std::endl;
         }
         if (cfg.tx_enable &&
-            !send_burst(dummy_stream, zeros.data(), width, t_burst + uhd::time_spec_t(cfg.trig_delay), sent) &&
+            !send_burst(dummy_stream, zeros.data(), width, t_burst + uhd::time_spec_t(cfg.trig_delay()), sent) &&
             dummy_timeouts++ < max_timeout_logs) {
             std::cerr << boost::format("[%s] TX ch %u send timed out on pulse %u (%u of %u samples)") % NOW() %
                              dummy_channel % k % sent % width
@@ -528,6 +533,19 @@ void transceiver::transmitter() const {
         std::cout << boost::format("[%s] TX ch %u sent %u dummy bursts, %u send timeouts") % NOW() % dummy_channel %
                          (cfg.tx_enable ? k : 0) % dummy_timeouts
                   << std::endl;
+    }
+    // About lead ACKs short at stop is normal: the last bursts may still be queued when the
+    // messengers stop. More than that means the radio dropped events (see messenger.hpp),
+    // so the underflow and late counts above may be short too.
+    const size_t sent = cfg.tx_enable ? k : 0;
+    for (const auto& [name, acks] : {std::make_pair("ch 0/1", pulse_acks), std::make_pair("ch 2", dummy_acks)}) {
+        if (acks + size_t(lead) < sent) {
+            std::cerr << boost::format(
+                             "[%s] TX %s: %u burst ACKs missing: the radio dropped TX events (too many per second "
+                             "for one radio), so underflow and late counts may be incomplete") %
+                             NOW() % name % (sent - acks)
+                      << std::endl;
+        }
     }
 }
 
@@ -562,8 +580,8 @@ void transceiver::receiver() const {
                   << std::endl;
     }
 
-    // A pulse's leakage shows up in the RX stream rx_delay after its burst starts (DUC
-    // delay, analog path, DDC delay). Counting gates from t_rx = t0 + rx_delay, in whole
+    // A pulse's leakage shows up in the RX stream rx_delay() after its burst starts (DUC
+    // delay, analog path, DDC delay). Counting gates from t_rx = t0 + rx_delay(), in whole
     // samples, makes gate 0 range zero.
     const int64_t delay_samps   = rx_delay_samps();
     const uhd::time_spec_t t_rx = t0 + uhd::time_spec_t::from_ticks(int64_t(delay_samps), rate);

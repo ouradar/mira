@@ -51,9 +51,9 @@ class transceiver {
     // The pulse width in TX samples, and the same span in RX samples (range gates)
     size_t tx_pulse_samps() const { return size_t(std::llround(cfg.pulse_width * tx_rate())); }
     size_t rx_pulse_samps() const { return size_t(std::llround(double(tx_pulse_samps()) * rx_rate() / tx_rate())); }
-    // Signed: a negative rx_offset (as when measuring it) can make rx_delay negative, which
+    // Signed: a negative rx_offset (as when measuring it) can make rx_delay() negative, which
     // only means that range zero is before the burst start
-    int64_t rx_delay_samps() const { return std::llround(cfg.rx_delay * rx_rate()); }
+    int64_t rx_delay_samps() const { return std::llround(cfg.rx_delay() * rx_rate()); }
     // A multiple of clock / grid_ticks(): a whole number of RF cycles in every PRT, so each
     // pulse starts at the same RF phase on TX and is received at the same phase on RX
     double tune_freq() const {

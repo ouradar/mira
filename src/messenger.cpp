@@ -2,10 +2,11 @@
 #include "common.hpp"
 #include <uhd/types/metadata.hpp>
 #include <boost/format.hpp>
+#include <algorithm>
 #include <iostream>
 #include <vector>
 
-void messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_active, size_t first_channel) {
+size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_active, size_t first_channel) {
     // Counted per channel (amd.channel is the streamer channel index), so a channel
     // that is not transmitting shows up as missing ACKs.
     const size_t num_channels = tx_stream->get_num_channels();
@@ -65,4 +66,5 @@ void messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_active,
     if (other_count) {
         std::cout << boost::format("[%s] TX other events = %u") % NOW() % other_count << std::endl;
     }
+    return *std::min_element(ack_count.begin(), ack_count.end());
 }

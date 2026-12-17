@@ -1,3 +1,3 @@
 #pragma once
 
-#define TRXD_VERSION "0.1"
+#define TRXD_VERSION "0.2"

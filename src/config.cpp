@@ -99,6 +99,7 @@ bool config::read(const std::string& path) {
         ("rx_gain",            po::value<std::string>(&rx_gain_text))
         ("rx_offset",          po::value<double>(&rx_offset))
         ("trig_offset",        po::value<double>(&trig_offset))
+        ("trig_padding",       po::value<double>(&trig_padding))
         ("waveform",           po::value<std::string>(&waveform))
         ("sensor_interval",    po::value<double>(&sensor_interval))
         ("temp_limit",         po::value<double>(&temp_limit))
@@ -193,24 +194,31 @@ double config::ddc_delay(int decimation) const {
     return (ticks - double(decimation - 1)) / master_clock_rate;
 }
 
-void config::finalize_delays() {
-    // An unsupported decimation is an error, not a warning: the delays are derived for any
-    // decimation, but only checked for these, and a wrong range zero or trigger would not
-    // show, while a warning scrolls by unnoticed while the radar runs. It stops trxd before
-    // the device is opened.
+void config::validate() const {
+    // A decimation must be even and its CIC ratio at most max_cic_ratio. UHD warns about an
+    // odd one (the CIC alone, no half-band, so more droop and aliasing) and runs it anyway,
+    // but duc_delay() and ddc_delay() were never checked without a half-band. Too large a
+    // CIC ratio would be coerced by UHD, which setup() also catches, but only after the
+    // device is opened. An error here stops trxd before that.
     const auto check = [](int decimation, const char* which) {
-        if (std::find(std::begin(supported_decimations), std::end(supported_decimations), decimation) !=
-            std::end(supported_decimations)) {
-            return;
+        if (decimation < 2 || decimation % 2 != 0) {
+            throw std::invalid_argument(
+                str(boost::format("%s = %d: MIRA needs an even decimation (at least one half-band filter)") % which %
+                    decimation));
         }
-        std::string list;
-        for (int n : supported_decimations) {
-            list += (list.empty() ? "" : ", ") + std::to_string(n);
+        int h = 0;
+        int r = decimation;
+        while (h < 3 && r % 2 == 0) {
+            h++;
+            r /= 2;
         }
-        throw std::invalid_argument(
-            str(boost::format("%s = %d is not supported. UHD accepts it, but MIRA has not checked its delays. "
-                              "Supported: %s") %
-                which % decimation % list));
+        if (r > max_cic_ratio) {
+            throw std::invalid_argument(
+                str(boost::format(
+                        "%s = %d needs a CIC ratio of %d (with %d half-band filters); the FPGA's CIC goes up to %d "
+                        "(even decimations up to 256, multiples of 4 up to 512, of 8 up to 1024)") %
+                    which % decimation % r % h % max_cic_ratio));
+        }
     };
     check(tx_decimation, "tx_decimation");
     check(rx_decimation, "rx_decimation");
@@ -225,21 +233,17 @@ void config::finalize_delays() {
                 rx_decimation % tx_decimation % tx_decimation % (2 * tx_decimation) % (4 * tx_decimation)));
     }
 
-    // trig_delay: when the dummy burst on TX ch 2 starts, after the pulse's burst. ATR
+    // trig_delay(): when the dummy burst on TX ch 2 starts, after the pulse's burst. ATR
     // raises the pin when the radio starts playing the dummy, so the edge follows its time
     // spec by a fixed latency, while the RF follows the pulse's time spec by the DUC delay
     // and the fixed path after the radio. The DUC delay at tx_decimation puts the edge at the
     // 50% point of the RF's rising edge; trig_offset (measured on the scope) is the difference
     // of the two fixed parts. The dummy burst cannot start before the pulse's burst.
-    trig_delay = duc_delay(tx_decimation) + trig_offset;
-    if (trig_delay < 0.0) {
+    // rx_delay() may be negative (range zero before the burst start), so it is not checked.
+    if (trig_delay() < 0.0) {
         throw std::invalid_argument(
             str(boost::format("trig_delay = %.3f us is negative: trig_offset = %.3f us is below -%.3f us, the DUC "
                               "delay at tx_decimation = %d") %
-                (trig_delay * 1e6) % (trig_offset * 1e6) % (duc_delay(tx_decimation) * 1e6) % tx_decimation));
+                (trig_delay() * 1e6) % (trig_offset * 1e6) % (duc_delay(tx_decimation) * 1e6) % tx_decimation));
     }
-
-    // rx_delay is the TX path, the leakage into RX, then the RX path. Only the DUC depends
-    // on tx_decimation and only the DDC on rx_decimation; rx_offset is the rest.
-    rx_delay = rx_offset + duc_delay(tx_decimation) + ddc_delay(rx_decimation);
 }

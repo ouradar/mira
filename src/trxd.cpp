@@ -88,8 +88,8 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
         cfg.tx_enable = false;
     }
 
-    // Validate decimations and select delay values based on decimation
-    cfg.finalize_delays();
+    // Check the decimations and the trigger delay before opening the device
+    cfg.validate();
 
     transceiver trx(cfg);
     trx.setup();
