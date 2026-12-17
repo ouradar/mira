@@ -22,6 +22,14 @@ class config {
     // twice, UHD keeps the last value, so "addr=192.168.10.2" here replaces addr.
     std::string args;
 
+    int rx_decimation = 64;
+    int tx_decimation = 64;
+
+    double freq          = 50.0e6;   // RF frequency in Hz, snapped by tune_freq()
+    double prf           = 1600.0;   // pulse repetition frequency in Hz
+    double pulse_width   = 80.0e-6;  // transmit pulse width in seconds
+    std::string waveform = "lfm";    // "rect" or "lfm"
+
     // Decimation: the sample rate is master_clock_rate / decimation. The FPGA splits it into
     // up to 3 half-bands (one per factor of 2) and a CIC for the rest, R = N / 2^h, at most
     // max_cic_ratio. validate() takes any even decimation it can build this way: up to
@@ -29,29 +37,15 @@ class config {
     // rejected.
     // TX and RX may differ (e.g. TX 8, RX 2): the PRT is then a whole number of samples at
     // both rates, see transceiver::tx_prt_samps().
-    int rx_decimation = 64;
-    int tx_decimation = 64;
 
-    double freq        = 50.0e6;   // RF frequency in Hz, snapped by tune_freq()
-    double prf         = 1600.0;   // pulse repetition frequency in Hz
-    double pulse_width = 80.0e-6;  // transmit pulse width in seconds
-
-    // Send the TX bursts and the trigger's dummy bursts. false runs RX only, without a trigger
     bool tx_enable = true;
 
     // TX gain, one per channel, 0 - 65 dB on the N310. Specified in dB, in 0.5 dB steps.
-    // Each channel has its own attenuator in the AD9371 and its own amp stage, so the two
-    // can differ (only the LO is shared). In the preference file: "tx_gain = 13.0, 13.0".
-    // Frequency (GHz) | Maximum Output Power (dBm) when all amplifiers are enabled
-    // 0.01 – 0.5      | 16
-    // 0. 5 – 1        | 18
-    // 1 – 4           | 18
-    // 4 – 6           | 12
-    std::array<double, 2> tx_gain = {13.0, 13.0};
-
     // RX gain, one per channel, 0 to 75 dB on the N310. Specified in dB, in 0.5 dB steps.
-    // In the preference file: "rx_gain = 20.0, 20.0".
-    std::array<double, 2> rx_gain = {20.0, 20.0};
+    // RX power calibration to map dBFS to dBm, one per channel.
+    std::array<double, 2> tx_gain = {0.0, 0.0};
+    std::array<double, 2> rx_gain = {0.0, 0.0};
+    std::array<double, 2> rx_dbfs_to_dbm = {0.0, 0.0};  // in dB
 
     // RX offset: the fixed part of rx_delay(), in seconds:
     // rx_delay() = rx_offset + duc_delay(tx_decimation) + ddc_delay(rx_decimation), so that
@@ -76,9 +70,6 @@ class config {
     double trig_offset  = 0.56e-6;
     double trig_padding = 0.0;
 
-    // Transmit waveform name
-    std::string waveform = "lfm";
-
     // Health monitoring (see monitor()): how often to read the sensors (and to
     // save a capture to data/rx_samples.mira), and the motherboard temperature above
     // which to warn.
@@ -89,7 +80,6 @@ class config {
     // output of channel c = dBFS measured through its coupler + rx_dbfs_to_dbm[c]. Measure
     // them with a power meter; they change with rx_gain and the coupler. 0 until
     // calibrated. In the preference file: "rx_dbfs_to_dbm = 25.0, 24.5".
-    std::array<double, 2> rx_dbfs_to_dbm = {0.0, 0.0};  // in dB
 
     // The device args string for multi_usrp::make(), "type=n3xx,mgmt_addr=...,addr=...,
     // master_clock_rate=125000000", then args. An empty member is left out.
