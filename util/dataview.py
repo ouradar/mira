@@ -124,6 +124,10 @@ def draw(fig, data, pulse):
     axes = fig.subplots(4, num_channels, squeeze=False, sharex=True)
     # The images span gates 0 to prt_samps - 1 exactly; the line plots would add a margin
     axes[0, 0].set_xlim(0, prt_samps - 1)
+    # I/Q: symmetric range around the largest A of this pulse over all channels, so the
+    # channels share the same amplitude limits (the same rule as the VS Code viewer)
+    amp_max = np.abs(data[pulse]).max()
+    amp_max = amp_max * 1.05 if amp_max > 0 else 1.0
     for c in range(num_channels):
         x = data[pulse, c]
 
@@ -133,6 +137,7 @@ def draw(fig, data, pulse):
         ax.plot(n, x.imag, label="Q")
         ax.plot(n, np.abs(x), label="A")
         ax.set_title(f"Ch {c}: I/Q: Pulse {pulse}")
+        ax.set_ylim(-amp_max, amp_max)
         ax.set_ylabel("Amplitude (FS)")
         ax.legend(loc="upper right", ncol=3, framealpha=0.5)
         ax.grid()

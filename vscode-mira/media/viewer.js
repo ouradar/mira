@@ -172,6 +172,17 @@
         ctx.font = font;
         ctx.lineWidth = 1;
 
+        // I/Q: symmetric range around the largest A of this pulse over all channels, so the
+        // channels share the same amplitude limits and can be compared at a glance
+        let ampMax = 0;
+        for (let ch = 0; ch < c.numChannels; ch++) {
+            for (let g = 0; g < c.prtSamps; g++) {
+                const s = at(c, pulse, ch, g);
+                ampMax = Math.max(ampMax, Math.hypot(c.iq[2 * s], c.iq[2 * s + 1]));
+            }
+        }
+        ampMax = ampMax > 0 ? ampMax * 1.05 : 1;
+
         for (let ch = 0; ch < c.numChannels; ch++) {
             for (let row = 0; row < 4; row++) {
                 const px = pad + ch * colW;
@@ -198,14 +209,7 @@
                 // y range and data
                 let ylo, yhi, ylabel;
                 if (row === 0) {
-                    // I/Q: symmetric range around the largest |I|, |Q| or A of this pulse
-                    let m = 0;
-                    for (let g = 0; g < c.prtSamps; g++) {
-                        const s = at(c, pulse, ch, g);
-                        m = Math.max(m, Math.hypot(c.iq[2 * s], c.iq[2 * s + 1]));
-                    }
-                    m = m > 0 ? m * 1.05 : 1;
-                    [ylo, yhi, ylabel] = [-m, m, "Amplitude (FS)"];
+                    [ylo, yhi, ylabel] = [-ampMax, ampMax, "Amplitude (FS)"];
                 } else if (row === 1) {
                     [ylo, yhi, ylabel] = [...POWER_LINE, "Power (dBFS)"];
                 } else {

@@ -128,10 +128,8 @@ void transceiver::setup() {
         const double resolution = 2.0 * (std::nextafter(rfic, 2.0 * rfic) - rfic);
         const double error      = tx_actual - best_freq;
         if (std::abs(error) <= resolution) {
-            std::cout << boost::format(
-                             "[%s] TX ch %u actual %.6f Hz, exact (to the %.2g Hz resolution of the "
-                             "reported value), phase step 0 deg/pulse") %
-                             NOW() % ch % best_freq % resolution
+            std::cout << boost::format("[%s] TX ch %u actual %.6f Hz, exact, phase step 0 deg/pulse") % NOW() % ch %
+                             best_freq
                       << std::endl;
         } else {
             const double cycles   = tx_actual * double(period) / rate;
@@ -432,9 +430,14 @@ void transceiver::transmitter() const {
     std::atomic<bool> message_active(true);
     size_t pulse_acks = 0;  // the fewest ACKs on ch 0 and 1, set when the thread ends
     size_t dummy_acks = 0;
-    std::thread pulse_message_thread([&]() { pulse_acks = messenger(tx_stream, message_active); });
+    tx_pulse_count.store(0, std::memory_order_relaxed);
+    for (auto& acks : tx_ack_count) {
+        acks.store(0, std::memory_order_relaxed);
+    }
+    std::thread pulse_message_thread([&]() { pulse_acks = messenger(tx_stream, message_active, 0, &tx_ack_count[0]); });
     uhd::set_thread_name(&pulse_message_thread, "pulse_messenger");
-    std::thread dummy_message_thread([&]() { dummy_acks = messenger(dummy_stream, message_active, dummy_channel); });
+    std::thread dummy_message_thread(
+        [&]() { dummy_acks = messenger(dummy_stream, message_active, dummy_channel, &tx_ack_count[dummy_channel]); });
     uhd::set_thread_name(&dummy_message_thread, "dummy_messenger");
 
     // send() returns once the samples are buffered, not sent. Stay about max_lead ahead of
@@ -518,6 +521,7 @@ void transceiver::transmitter() const {
                       << std::endl;
         }
         k++;
+        tx_pulse_count.store(k, std::memory_order_relaxed);  // for monitor() only, no ordering needed
     }
 
     // Pulses already queued still go out. Wait past the last one so its ACKs are counted.
@@ -535,15 +539,17 @@ void transceiver::transmitter() const {
                   << std::endl;
     }
     // About lead ACKs short at stop is normal: the last bursts may still be queued when the
-    // messengers stop. More than that means the radio dropped events (see messenger.hpp),
-    // so the underflow and late counts above may be short too.
+    // messengers stop. More than that means TX events went missing. One known cause is too
+    // many events per second for one radio (see messenger.hpp); another is ACKs that stop
+    // for good partway through a run, seen after ~1200 s at 2000 pulses/s (monitor() logs
+    // when). Either way the underflow and late counts above may be short too.
     const size_t sent = cfg.tx_enable ? k : 0;
     for (const auto& [name, acks] : {std::make_pair("ch 0/1", pulse_acks), std::make_pair("ch 2", dummy_acks)}) {
         if (acks + size_t(lead) < sent) {
             std::cerr << boost::format(
-                             "[%s] TX %s: %u burst ACKs missing: the radio dropped TX events (too many per second "
-                             "for one radio), so underflow and late counts may be incomplete") %
-                             NOW() % name % (sent - acks)
+                             "[%s] TX %s: %u of %u burst ACKs missing, so underflow and late counts may be "
+                             "incomplete (see the TX pulses lines for when the ACKs stopped)") %
+                             NOW() % name % (sent - acks) % sent
                       << std::endl;
         }
     }
@@ -780,7 +786,9 @@ void transceiver::monitor() const {
         std::chrono::duration<double>(cfg.sensor_interval));
     auto next     = std::chrono::steady_clock::now();
     size_t probes = 0, warnings = 0, captures = 0;
-    bool capture_due = true;
+    bool capture_due     = true;
+    uint64_t last_pulses = 0;  // TX progress at the previous interval
+    std::array<uint64_t, dummy_channel + 1> last_acks{};
 
     while (want_active) {
         if (capture_due && rx_pulse_count.load(std::memory_order_acquire) >= num_pulses) {
@@ -840,6 +848,28 @@ void transceiver::monitor() const {
             std::cout << boost::format("[%s] RX power: %.1f dBm (%.1f dBFS), %.1f dBm (%.1f dBFS)%s") % NOW() % dbm[0] %
                              dbfs[0] % dbm[1] % dbfs[1] %
                              ((dbm[0] > -16 || dbm[1] > -16) ? " (WARNING: max -15 dBm!)" : "")
+                      << std::endl;
+        }
+
+        // TX progress: pulses queued and burst ACKs per channel since the last interval. The
+        // ACKs trail the pulses by the lead (~50 ms), so the increments match only on
+        // average. A channel whose ACKs stop while pulses still go out is marked: the device
+        // stopped reporting its TX events (underflows and late bursts with them).
+        if (cfg.verbose && cfg.tx_enable) {
+            const uint64_t pulses = tx_pulse_count.load(std::memory_order_relaxed);
+            std::string line      = str(boost::format("TX pulses %u (+%u), ACKs") % pulses % (pulses - last_pulses));
+            std::string stalled;
+            for (size_t ch = 0; ch < tx_ack_count.size(); ch++) {
+                const uint64_t acks = tx_ack_count[ch].load(std::memory_order_relaxed);
+                line += str(boost::format(" ch %u %u (+%u)") % ch % acks % (acks - last_acks[ch]));
+                if (last_pulses > 0 && acks == last_acks[ch] && pulses > last_pulses) {
+                    stalled += str(boost::format(" %u") % ch);
+                }
+                last_acks[ch] = acks;
+            }
+            last_pulses = pulses;
+            std::cout << boost::format("[%s] %s%s") % NOW() % line %
+                             (stalled.empty() ? "" : " (WARNING: no new ACKs on ch" + stalled + ")")
                       << std::endl;
         }
     }

@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include <uhd/usrp/multi_usrp.hpp>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <complex>
@@ -94,6 +95,12 @@ class transceiver {
 
     // TX channel of the dummy bursts that drive the ATR trigger (see setup_trigger())
     static constexpr size_t dummy_channel = 2;
+
+    // TX progress for monitor(): pulses queued by transmitter() and the burst ACKs each
+    // messenger has counted, per device TX channel (0, 1 and dummy_channel). Comparing
+    // them every interval shows when the device stops reporting TX events.
+    mutable std::atomic<uint64_t> tx_pulse_count{0};
+    mutable std::array<std::atomic<uint64_t>, dummy_channel + 1> tx_ack_count{};
 
     std::vector<std::thread> threads;
 

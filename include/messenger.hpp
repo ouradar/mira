@@ -2,6 +2,7 @@
 
 #include <uhd/stream.hpp>
 #include <atomic>
+#include <cstdint>
 
 // TX errors are not returned by send(). The device reports them asynchronously, so a
 // separate loop reads them with recv_async_msg(). Each channel reports separately.
@@ -20,5 +21,7 @@
 // affected. Channel 2 is alone on radio 1.
 //
 // Returns the fewest burst ACKs received on any channel, for the caller to compare with
-// the bursts sent.
-size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_active, size_t first_channel = 0);
+// the bursts sent. If ack_counts is given, it also publishes each channel's running ACK
+// count there as it goes (ack_counts[i] for streamer channel i), for another thread to read.
+size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_active, size_t first_channel = 0,
+                 std::atomic<uint64_t>* ack_counts = nullptr);

@@ -22,8 +22,8 @@ class config {
     // twice, UHD keeps the last value, so "addr=192.168.10.2" here replaces addr.
     std::string args;
 
-    int rx_decimation = 64;
     int tx_decimation = 64;
+    int rx_decimation = 64;
 
     double freq          = 50.0e6;   // RF frequency in Hz, snapped by tune_freq()
     double prf           = 1600.0;   // pulse repetition frequency in Hz
@@ -35,16 +35,16 @@ class config {
     // max_cic_ratio. validate() takes any even decimation it can build this way: up to
     // 256 (N / 2 odd), 512 (N / 4 odd) or 1024 (a multiple of 8). Odd ones (CIC only) are
     // rejected.
-    // TX and RX may differ (e.g. TX 8, RX 2): the PRT is then a whole number of samples at
-    // both rates, see transceiver::tx_prt_samps().
+    // TX and RX may differ (e.g. TX 2, RX 8; RX must be a whole multiple of TX): the PRT is
+    // then a whole number of samples at both rates, see transceiver::tx_prt_samps().
 
     bool tx_enable = true;
 
     // TX gain, one per channel, 0 - 65 dB on the N310. Specified in dB, in 0.5 dB steps.
     // RX gain, one per channel, 0 to 75 dB on the N310. Specified in dB, in 0.5 dB steps.
     // RX power calibration to map dBFS to dBm, one per channel.
-    std::array<double, 2> tx_gain = {0.0, 0.0};
-    std::array<double, 2> rx_gain = {0.0, 0.0};
+    std::array<double, 2> tx_gain        = {0.0, 0.0};
+    std::array<double, 2> rx_gain        = {0.0, 0.0};
     std::array<double, 2> rx_dbfs_to_dbm = {0.0, 0.0};  // in dB
 
     // RX offset: the fixed part of rx_delay(), in seconds:
