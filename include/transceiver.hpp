@@ -52,6 +52,13 @@ class transceiver {
     // The pulse width in TX samples, and the same span in RX samples (range gates)
     size_t tx_pulse_samps() const { return size_t(std::llround(cfg.pulse_width * tx_rate())); }
     size_t rx_pulse_samps() const { return size_t(std::llround(double(tx_pulse_samps()) * rx_rate() / tx_rate())); }
+    // Zeros at the start of every TX burst, before the waveform, in TX samples. The trigger
+    // shaper counts from the ATR edge that a burst raises when it starts, so a trigger window
+    // can open no earlier than trig_delay() before the RF. A window that opens earlier
+    // (trig_window_delay below -trig_delay()) needs the burst to start earlier: by this many
+    // samples, rounded up. The waveform, and so the RF and the RX range zero, stay where they
+    // are. 0 without the shaper.
+    size_t tx_pad_samps() const;
     // Signed: a negative rx_offset (as when measuring it) can make rx_delay() negative, which
     // only means that range zero is before the burst start
     int64_t rx_delay_samps() const { return std::llround(cfg.rx_delay() * rx_rate()); }
@@ -93,14 +100,28 @@ class transceiver {
     static constexpr size_t num_pulses   = 16;
     static constexpr size_t num_channels = 2;
 
-    // TX channel of the dummy bursts that drive the ATR trigger (see setup_trigger())
-    static constexpr size_t dummy_channel = 2;
+    // The FPGA's trigger shaper (see setup_trigger()), in radio 0's register space. Settings
+    // register n is at host address 0x80000 + 8 n (UHD's ctrlport_to_settings_bus), readback
+    // n at the same place. The settings registers are write-only: they read 0x0BADC0DE.
+    static constexpr uint32_t shaper_pin_map = 0x80638;  // reg 199, 2 bits per FP pin: its window
+    static constexpr uint32_t shaper_window  = 0x80640;  // reg 200 + 2k, window k: enable, invert, delay
+    static constexpr uint32_t shaper_width   = 0x80648;  // reg 201 + 2k, window k: width
+    static constexpr uint32_t shaper_stride  = 0x10;     // between windows
+    static constexpr uint32_t fp_fabric_ctrl = 0x805F0;  // reg 190, gpio_atr's fabric_ctrl: pin follows the shaper
+    static constexpr uint32_t shaper_status  = 0x800A8;  // readback 21: magic, version, overlap flags, enables
+    static constexpr uint32_t shaper_counts  = 0x800AC;  // readback 21, upper word: overlap counts
+    static constexpr uint32_t shaper_magic   = 0xA75A;
+    static constexpr uint32_t shaper_version = 2;
 
-    // TX progress for monitor(): pulses queued by transmitter() and the burst ACKs each
-    // messenger has counted, per device TX channel (0, 1 and dummy_channel). Comparing
-    // them every interval shows when the device stops reporting TX events.
+    // Set by setup_trigger(): the FPGA has the shaper (version shaper_version), and the
+    // trigger is on. Written before the threads start and only read by them.
+    bool shaper = false;
+
+    // TX progress for monitor(): pulses queued by transmitter() and the burst ACKs the
+    // messenger has counted, per TX channel. Comparing them every interval shows when the
+    // device stops reporting TX events.
     mutable std::atomic<uint64_t> tx_pulse_count{0};
-    mutable std::array<std::atomic<uint64_t>, dummy_channel + 1> tx_ack_count{};
+    mutable std::array<std::atomic<uint64_t>, num_channels> tx_ack_count{};
 
     std::vector<std::thread> threads;
 

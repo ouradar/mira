@@ -10,6 +10,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <iostream>
+#include <type_traits>
 
 namespace po = boost::program_options;
 
@@ -32,15 +33,31 @@ namespace po = boost::program_options;
 
 namespace {
 
-// Splits "25.0, 24.5" (commas and/or spaces) into exactly out.size() numbers
-template <size_t N>
-void parse_array(const std::string& key, const std::string& text, std::array<double, N>& out) {
+// Splits "25.0, 24.5" (commas and/or spaces) into exactly out.size() numbers. Whole numbers
+// (unsigned long) take a 0x prefix for hex, as the trigger pin masks do: "0x03, 0x0C".
+template <typename T, size_t N>
+void parse_array(const std::string& key, const std::string& text, std::array<T, N>& out) {
     std::string s = text;
     std::replace(s.begin(), s.end(), ',', ' ');
     std::istringstream in(s);
-    std::array<double, N> values;
+    std::array<T, N> values;
     for (auto& v : values) {
-        if (!(in >> v)) {
+        std::string token;
+        size_t used = 0;
+        try {
+            if (!(in >> token)) {
+                throw std::invalid_argument("too few");
+            }
+            if constexpr (std::is_floating_point_v<T>) {
+                v = std::stod(token, &used);
+            } else {
+                // base 0: decimal, 0x... hex or 0... octal, like C
+                v = std::stoul(token, &used, 0);
+            }
+        } catch (const std::exception&) {
+            used = 0;
+        }
+        if (used == 0 || used != token.size()) {
             throw std::runtime_error(str(boost::format("%s needs %u numbers, got \"%s\"") % key % N % text));
         }
     }
@@ -80,6 +97,10 @@ bool config::read(const std::string& path) {
     std::string tx_gain_text;
     std::string rx_gain_text;
     std::string rx_dbfs_to_dbm_text;
+    std::string trig_window_delay_text;
+    std::string trig_window_width_text;
+    std::string trig_window_pins_text;
+    std::string trig_window_invert_text;
 
     po::options_description opts("preferences");
     opts.add_options()
@@ -101,7 +122,10 @@ bool config::read(const std::string& path) {
         ("rx_dbfs_to_dbm",     po::value<std::string>(&rx_dbfs_to_dbm_text))
         ("rx_offset",          po::value<double>(&rx_offset))
         ("trig_offset",        po::value<double>(&trig_offset))
-        ("trig_padding",       po::value<double>(&trig_padding))
+        ("trig_window_delay",  po::value<std::string>(&trig_window_delay_text))
+        ("trig_window_width",  po::value<std::string>(&trig_window_width_text))
+        ("trig_window_pins",   po::value<std::string>(&trig_window_pins_text))
+        ("trig_window_invert", po::value<std::string>(&trig_window_invert_text))
         ("sensor_interval",    po::value<double>(&sensor_interval))
         ("temp_limit",         po::value<double>(&temp_limit))
     ;
@@ -121,6 +145,18 @@ bool config::read(const std::string& path) {
         }
         if (vm.count("rx_dbfs_to_dbm")) {
             parse_array("rx_dbfs_to_dbm", rx_dbfs_to_dbm_text, rx_dbfs_to_dbm);
+        }
+        if (vm.count("trig_window_delay")) {
+            parse_array("trig_window_delay", trig_window_delay_text, trig_window_delay);
+        }
+        if (vm.count("trig_window_width")) {
+            parse_array("trig_window_width", trig_window_width_text, trig_window_width);
+        }
+        if (vm.count("trig_window_pins")) {
+            parse_array("trig_window_pins", trig_window_pins_text, trig_window_pins);
+        }
+        if (vm.count("trig_window_invert")) {
+            parse_array("trig_window_invert", trig_window_invert_text, trig_window_invert);
         }
     } catch (const std::exception& e) {
         throw std::runtime_error(str(boost::format("%s: %s") % path % e.what()));
@@ -235,17 +271,42 @@ void config::validate() const {
                 rx_decimation % tx_decimation % tx_decimation % (2 * tx_decimation) % (4 * tx_decimation)));
     }
 
-    // trig_delay(): when the dummy burst on TX ch 2 starts, after the pulse's burst. ATR
-    // raises the pin when the radio starts playing the dummy, so the edge follows its time
-    // spec by a fixed latency, while the RF follows the pulse's time spec by the DUC delay
-    // and the fixed path after the radio. The DUC delay at tx_decimation puts the edge at the
-    // 50% point of the RF's rising edge; trig_offset (measured on the scope) is the difference
-    // of the two fixed parts. The dummy burst cannot start before the pulse's burst.
+    // trig_delay(): from the ATR edge to the RF's 50% point. ATR raises the pin when the
+    // radio starts playing a burst, so the edge follows its time spec by a fixed latency,
+    // while the RF follows it by the DUC delay and the fixed path after the radio.
+    // trig_offset (measured on the scope) is the difference of the two fixed parts. The RF
+    // cannot come before the edge that its own burst raises.
     // rx_delay() may be negative (range zero before the burst start), so it is not checked.
     if (trig_delay() < 0.0) {
         throw std::invalid_argument(
             str(boost::format("trig_delay = %.3f us is negative: trig_offset = %.3f us is below -%.3f us, the DUC "
                               "delay at tx_decimation = %d") %
                 (trig_delay() * 1e6) % (trig_offset * 1e6) % (duc_delay(tx_decimation) * 1e6) % tx_decimation));
+    }
+
+    // The trigger windows. Each FP0 pin has one 2-bit entry in the shaper's pin map, so a
+    // pin can follow one window only. The N310 has 12 front-panel pins (data[0] to [11]).
+    unsigned long taken = 0;
+    for (size_t k = 0; k < num_trig_windows; k++) {
+        const char name = char('A' + k);
+        if (!(trig_window_width[k] >= 0.0) || !std::isfinite(trig_window_delay[k])) {
+            throw std::invalid_argument(
+                str(boost::format("trigger window %c: width %g s must be 0 or more") % name % trig_window_width[k]));
+        }
+        if (trig_window_pins[k] & ~0xFFFUL) {
+            throw std::invalid_argument(
+                str(boost::format("trigger window %c: pins 0x%x, the N310 has pins 0 to 11 (0x000 to 0xFFF)") % name %
+                    trig_window_pins[k]));
+        }
+        if (trig_window_pins[k] & taken) {
+            throw std::invalid_argument(
+                str(boost::format("trigger window %c: pins 0x%03x already belong to another window") % name %
+                    (trig_window_pins[k] & taken)));
+        }
+        taken |= trig_window_pins[k];
+        if (trig_window_invert[k] > 1) {
+            throw std::invalid_argument(
+                str(boost::format("trigger window %c: invert must be 0 or 1, not %u") % name % trig_window_invert[k]));
+        }
     }
 }

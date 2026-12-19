@@ -7,7 +7,7 @@
 // TX errors are not returned by send(). The device reports them asynchronously, so a
 // separate loop reads them with recv_async_msg(). Each channel reports separately.
 // Events carry the streamer's channel index (0, 1, ...), not the device channel, so
-// first_channel is added to it in the logs: 2 for a streamer on device channel 2.
+// first_channel is added to it in the logs (2 for a streamer that starts at device channel 2).
 // Each streamer has its own async queue, so each needs its own messenger.
 //
 // The events can be lost before they reach the host. The FPGA radio queues each channel's
@@ -18,7 +18,7 @@
 // each), a bit fewer at rx_decimation 256. Channels 0 and 1 are both on radio 0 and send
 // one EOB ACK per pulse each: above ~4000 pulses/s the FIFOs fill and the FPGA silently
 // drops new events (ACKs, and underflows or late packets just the same). The RF is not
-// affected. Channel 2 is alone on radio 1.
+// affected. Channels 2 and 3 (radio 1) have a path of their own.
 //
 // Returns the fewest burst ACKs received on any channel, for the caller to compare with
 // the bursts sent. If ack_counts is given, it also publishes each channel's running ACK

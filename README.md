@@ -9,7 +9,7 @@ This is a work in progress.
 
 This middleware functions like a digital transceiver daemon. It interacts with RadarKit and the USRP-N310 through UHD 4.11 to fascilate functions of a digital transceiver.
 
-Update 2026/12/12: It can transmit, receive, and generate 4 identical trigger signals that line up with TX & RX.
+Update 2026/12/19: It can transmit, receive, and generate up to 4 independent trigger windows that line up with TX & RX, each with its own delay, width and front-panel pins (see [Trigger](#trigger)).
 
 ## Transceiver Daemon
 
@@ -67,6 +67,43 @@ The sampling rate is `master_clock_rate / decimation`, set separately for TX (`t
 |        100 |       1.25 |           119.92 |
 |        128 |  0.9765625 |           153.49 |
 |        256 | 0.48828125 |           306.99 |
+
+## Trigger
+
+The trigger comes from a trigger shaper in the FPGA, so the N310 must run our own FPGA image. That image is UHD 4.11.0.0 plus the front-panel GPIO fixes and the shaper. The stock 4.11 image cannot drive the front-panel pins from the radio, and it has no shaper: with it, trxd warns and runs without a trigger. To load our image, run this from the image's folder (`n310_HG_4.11.0.0+atrshaper4_65e42c4`, after `shasum -a 256 -c SHA256SUMS`):
+
+```
+uhd_image_loader --args "type=n3xx,mgmt_addr=192.168.21.109,fpga=HG" --fpga-path usrp_n310_fpga_HG.bit
+```
+
+The loader's own check at the end fails with a management timeout, because it only has the RJ45 address. You can ignore it.
+
+Each time a burst starts on TX channel 0, the shaper opens up to 4 windows, A to D, each on its own front-panel pins (FP0 data[0] to [11]). In `pref.conf`, each setting lists one value per window, in the order A, B, C, D:
+
+```
+trig_window_delay  = 0, -2e-6, 0, 0               # seconds from the 50% point of the RF pulse's rising edge
+trig_window_width  = 100e-6, 104e-6, 1e-6, 0      # seconds; 0 turns the window off
+trig_window_pins   = 0x003, 0x00C, 0x030, 0x000   # bit i = data[i]; a pin belongs to one window at most
+trig_window_invert = 0, 0, 0, 0                   # 1 = active low
+```
+
+With these values:
+
+| Window | Pins | Active |
+|---|---|---|
+| A | 0, 1 | during the RF pulse |
+| B | 2, 3 | from 2 µs before the pulse to 2 µs after it |
+| C | 4, 5 | a 1 µs marker at the start of the pulse |
+| D | none | off |
+
+How the timing works:
+
+- trxd computes each window's delay from the decimation, so the windows stay on the RF at any decimation. The only measured constant is `trig_offset`, which places the window edge at the RF's 50% point.
+- A window can open before the RF. If it opens earlier than the shaper can reach by itself (about the DUC delay + 0.56 µs, 0.74 µs at decimation 2), every burst starts with zeros. The RF and the RX range gates do not move.
+- Every window must close before the next pulse.
+- The shaper counts overlaps (a window still open when the next burst starts), and trxd warns about them.
+
+The trigger uses only radio 0. TX channels 2 and 3 stay free.
 
 ## Utilities
 

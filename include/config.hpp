@@ -59,16 +59,35 @@ class config {
     double rx_offset = 1.629e-6;
 
     // Trigger offset: the fixed part of trig_delay(), in seconds:
-    // trig_delay() = duc_delay(tx_decimation) + trig_offset, so that the ATR edge marks the 50%
-    // point of the RF pulse's rising edge. It is what the DUC does not explain: the fixed TX
-    // path after the radio (JESD204B, AD9371, analog chain) minus the ATR's own latency to the
-    // front-panel pin. Measured on the scope on 2026-12-17 (trig_offset = 0, rect pulse): the
-    // RF's 50% point came 560 ns after the ATR edge starts, at N = 2 and at N = 8 alike (within
-    // 5 ns), which also confirms duc_delay(). The edge is slow on the present load: it
-    // crosses 0.8 V 40 ns and 1.6 V 150 ns after it starts, so a receiver with a 1.6 V
-    // threshold sees it ~150 ns late. It may change with master_clock_rate (the AD9371 profile).
-    double trig_offset  = 0.56e-6;
-    double trig_padding = 0.0;
+    // trig_delay() = duc_delay(tx_decimation) + trig_offset, the time from a burst's first
+    // waveform sample to the 50% point of the RF's rising edge, as seen from the ATR edge that
+    // the burst raises. It is what the DUC does not explain: the fixed TX path after the radio
+    // (JESD204B, AD9371, analog chain) minus the ATR's own latency to the front-panel pin.
+    // Measured on the scope on 2026-12-17 with the earlier trigger, the ATR of a dummy burst
+    // on TX ch 2 (trig_offset = 0, rect pulse): the RF's 50% point came 560 ns after the ATR
+    // edge starts, at N = 2 and at N = 8 alike (within 5 ns), which also confirms duc_delay().
+    // The trigger shaper starts counting on the same ATR edge (tx_running), on ch 0, so the
+    // value should carry over: duc_delay(64) + 0.56 us = 10.72 us, the ~10.7 us lead of the
+    // ch 0 ATR over the RF seen before. To be checked on the scope. The edge is slow on the
+    // present load: it crosses 0.8 V 40 ns and 1.6 V 150 ns after it starts, so a receiver
+    // with a 1.6 V threshold sees it ~150 ns late. It may change with master_clock_rate (the
+    // AD9371 profile).
+    double trig_offset = 0.56e-6;
+
+    // The trigger windows A to D (index 0 to 3), made by the FPGA's trigger shaper (see
+    // transceiver::setup_trigger()). Window k is active from trig_window_delay[k] to
+    // trig_window_delay[k] + trig_window_width[k] after the 50% point of each RF pulse's
+    // rising edge, in seconds, on the front-panel pins in the bit mask trig_window_pins[k]
+    // (bit i = FP0 data[i], pins 0 to 11). A window with width 0 is off and holds its pins at
+    // the inactive level: low, or high with trig_window_invert[k] (active low). A pin belongs
+    // to one window at most. A negative delay opens the window before the RF; when that is
+    // earlier than the ATR edge itself, each burst starts with zeros (transceiver::
+    // tx_pad_samps()). A window must close before the next pulse's burst starts.
+    static constexpr size_t num_trig_windows                       = 4;
+    std::array<double, num_trig_windows> trig_window_delay         = {0.0, 0.0, 0.0, 0.0};
+    std::array<double, num_trig_windows> trig_window_width         = {80.0e-6, 0.0, 0.0, 0.0};
+    std::array<unsigned long, num_trig_windows> trig_window_pins   = {0x003, 0x00C, 0x030, 0x000};
+    std::array<unsigned long, num_trig_windows> trig_window_invert = {0, 0, 0, 0};
 
     // Health monitoring (see monitor()): how often to read the sensors (and to
     // save a capture to data/rx_samples.mira), and the motherboard temperature above
@@ -110,14 +129,17 @@ class config {
     // whenever they are asked for, so they always follow the decimations:
     // rx_delay(): to range zero, where the TX leakage in the RX stream reaches 50%, so
     //   rx_offset + duc_delay(tx_decimation) + ddc_delay(rx_decimation);
-    // trig_delay(): to the start of the trigger's dummy burst on TX ch 2, whose ATR edge then
-    //   marks the 50% point of the RF's rising edge, so duc_delay(tx_decimation) + trig_offset.
+    // trig_delay(): from the ATR edge (the burst's first waveform sample) to the 50% point of
+    //   the RF's rising edge, so duc_delay(tx_decimation) + trig_offset. A trigger window
+    //   with delay 0 opens trig_delay() after the edge.
     double rx_delay() const { return rx_offset + duc_delay(tx_decimation) + ddc_delay(rx_decimation); }
     double trig_delay() const { return duc_delay(tx_decimation) + trig_offset; }
 
     // Checks that rx_decimation and tx_decimation are decimations the FPGA can build (see
-    // rx_decimation above), that rx_decimation is a whole multiple of tx_decimation, and that
-    // trig_delay() is not negative. Throws std::invalid_argument otherwise. main() calls it
+    // rx_decimation above), that rx_decimation is a whole multiple of tx_decimation, that
+    // trig_delay() is not negative, and that the trigger windows have valid widths and pins
+    // (the checks that need the sample rates are in transceiver::setup_trigger()). Throws
+    // std::invalid_argument otherwise. main() calls it
     // before opening the device, transceiver::reconfigure() before stopping the threads.
     void validate() const;
 };
