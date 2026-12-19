@@ -27,10 +27,14 @@ LDFLAGS = -luhd -L$(BREW_PREFIX)/lib -lboost_program_options -lpthread
 CPPFLAGS += -I$(BREW_PREFIX)/include
 endif
 
-# UHD to build against. Default: UHD 4.9 in /opt/uhd-4.9, matching the N310 (the 4.10/4.11
-# N3xx FPGA cannot drive front-panel GPIO from the radio). While waiting for 4.11.1, we
-# using the 4.9 that has GPIO working
-UHD_PREFIX ?= /opt/uhd-4.9
+# UHD to build against: UHD 4.11, matching the N310's MPM. On macOS, Homebrew's uhd is not
+# linked into $(BREW_PREFIX)/include, so point at its keg; on Linux, the system UHD (empty
+# prefix). Another UHD: make -B UHD_PREFIX=/path (-B: make does not track which UHD was used).
+ifeq ($(KERNEL),Darwin)
+UHD_PREFIX ?= $(BREW_PREFIX)/opt/uhd
+else
+UHD_PREFIX ?=
+endif
 ifneq ($(UHD_PREFIX),)
 CFLAGS := -I$(UHD_PREFIX)/include $(CFLAGS)
 CPPFLAGS := -I$(UHD_PREFIX)/include $(CPPFLAGS)

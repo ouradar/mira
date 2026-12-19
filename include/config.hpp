@@ -92,7 +92,8 @@ class config {
     bool read(const std::string& path);
 
     // The largest CIC ratio R in the FPGA: CIC_MAX_INTERP = 128 in the DUC (the DDC's
-    // CIC_MAX_DECIM is 255), in UHD 4.9's rfnoc_block_duc.v.
+    // CIC_MAX_DECIM is 255), in rfnoc_block_duc.v in UHD 4.9 and rfnoc_block_duc_ss.v on master,
+    // the build the N310 runs.
     static constexpr int max_cic_ratio = 128;
 
     // The DUC's delay at that decimation, in seconds: from a burst's time spec to the 50%

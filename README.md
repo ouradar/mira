@@ -7,7 +7,7 @@ _Middleware Interface for RadarKit Applications_
 
 This is a work in progress.
 
-This middleware functions like a digital transceiver daemon. It interacts with RadarKit and the USRP-N310 through UHD 4.9 to fascilate functions of a digital transceiver.
+This middleware functions like a digital transceiver daemon. It interacts with RadarKit and the USRP-N310 through UHD 4.11 to fascilate functions of a digital transceiver.
 
 Update 2026/12/12: It can transmit, receive, and generate 4 identical trigger signals that line up with TX & RX.
 

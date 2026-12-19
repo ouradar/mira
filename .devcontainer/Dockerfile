@@ -5,7 +5,8 @@ COPY sh-home-profile /home/vscode/.profile
 COPY run.sh /opt/run.sh
 
 RUN apt update && \
-    # Add the Ettus Research PPA for latest UHD
+    # Add the Ettus Research PPA for UHD. It must match the N310's MPM (4.11): check
+    # uhd_config_info --version after a rebuild, since the PPA moves to new releases.
     apt install -y software-properties-common && \
     add-apt-repository -y ppa:ettusresearch/uhd && \
     # build essential and UHD dependencies
@@ -15,11 +16,6 @@ RUN apt update && \
     libuhd-dev uhd-host libboost-program-options-dev \
     # dependencies for RadarKit
     libfftw3-dev libnetcdf-dev libssl-dev libarchive-dev \
-    # dependencies to build UHD 4.9 from source (below)
-    cmake ninja-build python3-mako python3-numpy python3-requests python3-ruamel.yaml \
-    libboost-chrono-dev libboost-date-time-dev libboost-filesystem-dev \
-    libboost-serialization-dev libboost-system-dev libboost-test-dev libboost-thread-dev \
-    libusb-1.0-0-dev \
     # Python for util/dataview.py
     python3-matplotlib python3-pip \
     # clang-format, for the code style in .clang-format (clang-format -i src/*.cpp include/*.hpp)
@@ -30,34 +26,10 @@ RUN apt update && \
     chmod +x /opt/run.sh && \
     mkdir /root/Developer
 
-# UHD 4.9, built from source into /opt/uhd-4.9, alongside the PPA's UHD in /usr.
-# The N310 runs UHD 4.9 because the 4.10/4.11 N3xx FPGA image cannot drive front-panel
-# GPIO from the radio (missing radio_gpio_src_ddr assignment, fixed upstream in 7ad48bfea
-# but not yet released). Host UHD must match the N310's filesystem version.
-#   Programs:   make -B UHD_PREFIX=/opt/uhd-4.9
-#   UHD tools:  source /opt/uhd-4.9/setup.sh
-ARG UHD_ALT_VERSION=4.9.0.0
-ARG UHD_ALT_PREFIX=/opt/uhd-4.9
-RUN git clone --depth 1 --branch v${UHD_ALT_VERSION} https://github.com/EttusResearch/uhd.git /tmp/uhd && \
-    cmake -S /tmp/uhd/host -B /tmp/uhd/host/build -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=${UHD_ALT_PREFIX} \
-    -DCMAKE_INSTALL_RPATH=${UHD_ALT_PREFIX}/lib \
-    -DENABLE_PYTHON_API=OFF -DENABLE_MANUAL=OFF -DENABLE_DOXYGEN=OFF -DENABLE_MAN_PAGES=OFF \
-    -DENABLE_TESTS=OFF -DENABLE_DPDK=OFF -DENABLE_SIM=OFF -DENABLE_OCTOCLOCK=OFF \
-    -DENABLE_B100=OFF -DENABLE_B200=OFF -DENABLE_USRP1=OFF -DENABLE_USRP2=OFF \
-    -DENABLE_X300=OFF -DENABLE_X400=OFF -DENABLE_E300=OFF -DENABLE_E320=OFF \
-    -DENABLE_MPMD=ON -DENABLE_N300=ON -DENABLE_EXAMPLES=ON -DENABLE_UTILS=ON && \
-    cmake --build /tmp/uhd/host/build && \
-    cmake --install /tmp/uhd/host/build && \
-    rm -rf /tmp/uhd && \
-    # N310 FPGA images for this version, e.g. for uhd_image_loader
-    ${UHD_ALT_PREFIX}/bin/uhd_images_downloader -t n3xx_n310_fpga_default -y && \
-    printf '%s\n' \
-    "# Use UHD ${UHD_ALT_VERSION} in this shell:  source ${UHD_ALT_PREFIX}/setup.sh" \
-    "export PATH=${UHD_ALT_PREFIX}/bin:${UHD_ALT_PREFIX}/lib/uhd/examples:${UHD_ALT_PREFIX}/lib/uhd/utils:\$PATH" \
-    "export LD_LIBRARY_PATH=${UHD_ALT_PREFIX}/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" \
-    > ${UHD_ALT_PREFIX}/setup.sh
+# N310 FPGA images for this UHD, e.g. for uhd_image_loader. The 4.11 release images leave the
+# front-panel GPIO tristated when driven from the radio (no trigger): the N310 runs an HG image
+# built from UHD master instead, until a release has the fix.
+RUN uhd_images_downloader -t n3xx_n310_fpga_default -y
 
 RUN pip3 install --no-cache-dir --break-system-packages blib-py
 

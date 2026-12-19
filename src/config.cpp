@@ -131,6 +131,7 @@ bool config::read(const std::string& path) {
 }
 
 // The DUC's delay, in seconds, derived from the UHD 4.9 FPGA (fpga/usrp3/lib/rfnoc/duc.v).
+// The N310's master build (single sample per clock) uses the same duc.v and filters.
 // UHD splits a decimation (interpolation, on TX) N into h half-band stages, one per factor
 // of 2 up to 3 (duc_block_control.cpp), and a CIC for the rest, R = N / 2^h:
 //   - each half-band is a 47-tap symmetric FIR interpolating by 2 (axi_hb47): its group
@@ -164,6 +165,7 @@ double config::duc_delay(int decimation) const {
 }
 
 // The DDC's delay, in seconds, derived from the UHD 4.9 FPGA (fpga/usrp3/lib/rfnoc/ddc.v).
+// The N310's master build (single sample per clock) uses the same ddc.v and filters.
 // The DDC runs the DUC's chain backwards: first the CIC (4 stages, R = N / 2^h, the same split
 // as the DUC, see ddc_block_control.cpp), then the h half-bands, at rates falling by 2:
 //   - the CIC: 4 (R - 1) + 1 taps at the clock rate, a group delay of 2 (R - 1) ticks;

@@ -1,6 +1,6 @@
 # I know, I know. Using a makefile for a single command is weird but this way I can "make clean", "make watch", etc.
 
-VERSION = 4.9.0
+VERSION = 4.11.0
 CC = docker
 CFLAGS = -t arrc/uhd-docker:${VERSION} -t arrc/uhd-docker:latest
 

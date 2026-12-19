@@ -22,8 +22,8 @@
     "source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind,consistency=cached",
     "source=${localEnv:HOME}/.claude.json,target=/home/vscode/.claude.json,type=bind"
   ],
-  // UHD 4.9 (matching the N310) is built into /opt/uhd-4.9 by the Dockerfile
-  "postCreateCommand": "gcc --version && make --version | head -n1 && /opt/uhd-4.9/bin/uhd_config_info --version",
+  // UHD from the Ettus PPA, which must match the N310 (4.11)
+  "postCreateCommand": "gcc --version && make --version | head -n1 && uhd_config_info --version",
   "customizations": {
     "vscode": {
       "extensions": ["ms-vscode.cpptools", "ms-vscode.cpptools-extension-pack", "ms-vscode.makefile-tools", "anthropic.claude-code"],
