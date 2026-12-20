@@ -30,7 +30,8 @@ transceiver::transceiver(const config& conf) : cfg(conf) {
     if (conf.verbose) {
         std::cout << boost::format("[%s] Clock and time source: %s") % NOW() % cfg.clock_source << std::endl;
     }
-    usrp->set_sync_source(cfg.clock_source, cfg.clock_source);
+    usrp->set_clock_source(cfg.clock_source);
+    usrp->set_time_source(cfg.clock_source);
     if (conf.verbose) {
         std::cout << boost::format("[%s] Setting device timestamp to 0...") % NOW() << std::endl;
     }
@@ -281,11 +282,9 @@ void transceiver::setup_trigger() {
                                                                          (cfg.trig_window_width[k] * 1e6))
                                                                    : "";
                 std::cout << boost::format(
-                                 "[%s] Trigger window %c on pins 0x%03x: %.3f us to %.3f us from the RF's 50%% point "
-                                 "(%.3f us%s)%s (%d + %d ticks from the burst start)") %
+                                 "[%s] Trigger window %c on pins 0x%03x: %.3f us to %.3f us") %
                                  NOW() % name % mask % (cfg.trig_window_delay[k] * 1e6) %
-                                 ((cfg.trig_window_delay[k] + width_s) * 1e6) % (width_s * 1e6) % from %
-                                 (invert ? ", active low" : "") % delay_ticks % width_ticks
+                                 ((cfg.trig_window_delay[k] + width_s) * 1e6)
                           << std::endl;
             } else {
                 std::cout << boost::format("[%s] Trigger window %c on pins 0x%03x: off (held %s)") % NOW() % name %
