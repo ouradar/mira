@@ -16,8 +16,8 @@ class config {
     std::string type         = "n3xx";            // device family; UHD only looks for this kind
     std::string addr         = "192.168.20.2";    // port for the samples: SFP1, 10 GbE (HG FPGA image)
     std::string mgmt_addr    = "192.168.21.109";  // RJ45 port: MPM, the N310's control software
+    std::string clock_source = "internal";        // "internal", "external" or "gpsdo"
     double master_clock_rate = 125e6;             // in Hz; the sample rates are this / decimation
-
     // Extra device args, added after the members above (empty: none). When a key appears
     // twice, UHD keeps the last value, so "addr=192.168.10.2" here replaces addr.
     std::string args;

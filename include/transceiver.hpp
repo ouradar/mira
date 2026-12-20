@@ -35,20 +35,20 @@ class transceiver {
     //
     // TX and RX may run at different rates (tx_decimation != rx_decimation). Both are the
     // master clock divided by an integer, so the common unit is the master clock tick (8 ns
-    // at 125 MHz): a TX sample lasts tx_decim() ticks, an RX sample rx_decim() ticks. The PRT
-    // is a multiple of grid_ticks(), the least common multiple of the two, so it is a whole
-    // number of samples at both rates: TX pulse k starts at k * tx_prt_samps() and RX pulse
-    // k at k * rx_prt_samps(), the same moment, for every k. Rounding each rate on its own
-    // would let the two drift apart by a fraction of a sample per pulse. (TX 8 / RX 10:
-    // 15.625 and 12.5 Msps, neither a multiple of the other; the grid is 40 ticks.)
+    // at 125 MHz): a TX sample lasts tx_decimation() ticks, an RX sample rx_decimation()
+    // ticks. The PRT is a multiple of grid_ticks(), the least common multiple of the two, so
+    // it is a whole number of samples at both rates: TX pulse k starts at k * tx_prt_samps()
+    // and RX pulse k at k * rx_prt_samps(), the same moment, for every k. Rounding each rate
+    // on its own would let the two drift apart by a fraction of a sample per pulse. (TX 8 /
+    // RX 10: 15.625 and 12.5 Msps, neither a multiple of the other; the grid is 40 ticks.)
     double tx_rate() const { return checked_rate(tx_rate_); }
     double rx_rate() const { return checked_rate(rx_rate_); }
-    int64_t tx_decim() const { return std::llround(clock_rate() / tx_rate()); }
-    int64_t rx_decim() const { return std::llround(clock_rate() / rx_rate()); }
-    int64_t grid_ticks() const { return std::lcm(tx_decim(), rx_decim()); }
+    int64_t tx_decimation() const { return std::llround(clock_rate() / tx_rate()); }
+    int64_t rx_decimation() const { return std::llround(clock_rate() / rx_rate()); }
+    int64_t grid_ticks() const { return std::lcm(tx_decimation(), rx_decimation()); }
     int64_t prt_ticks() const { return std::llround(clock_rate() / cfg.prf / double(grid_ticks())) * grid_ticks(); }
-    size_t tx_prt_samps() const { return size_t(prt_ticks() / tx_decim()); }
-    size_t rx_prt_samps() const { return size_t(prt_ticks() / rx_decim()); }
+    size_t tx_prt_samps() const { return size_t(prt_ticks() / tx_decimation()); }
+    size_t rx_prt_samps() const { return size_t(prt_ticks() / rx_decimation()); }
     // The pulse width in TX samples, and the same span in RX samples (range gates)
     size_t tx_pulse_samps() const { return size_t(std::llround(cfg.pulse_width * tx_rate())); }
     size_t rx_pulse_samps() const { return size_t(std::llround(double(tx_pulse_samps()) * rx_rate() / tx_rate())); }
@@ -67,7 +67,7 @@ class transceiver {
     // checked here (setup_trigger() does): it may be 0 or less.
     int64_t trig_window_ticks(size_t k) const {
         const int64_t extra = std::llround(cfg.trig_window_width[k] * clock_rate());
-        return cfg.trig_window_follow[k] ? int64_t(tx_pulse_samps()) * tx_decim() + extra : extra;
+        return cfg.trig_window_follow[k] ? int64_t(tx_pulse_samps()) * tx_decimation() + extra : extra;
     }
     // Signed: a negative rx_offset (as when measuring it) can make rx_delay() negative, which
     // only means that range zero is before the burst start
@@ -98,7 +98,7 @@ class transceiver {
     // The device clock, as seen in the RX stream: the tick (RX sample count since t_rx)
     // after the last sample received, 0 before the first. receiver() stores it after every
     // recv(). Unlike rx_pulse_count it also advances over gaps, so it always follows the
-    // device. transmitter() paces itself on it (see wait_for_tick()).
+    // device. transmitter() paces itself on it (see wait_for_pulse there).
     mutable std::vector<std::complex<float>> rx_pulses;
     mutable std::atomic<uint64_t> rx_pulse_count{0};
     mutable std::atomic<int64_t> rx_tick{0};
@@ -156,7 +156,6 @@ class transceiver {
 
     // Convenience functions
     void setup_trigger();
-    bool wait_for_tick(int64_t tick) const;
     double snap_lowband_lo(double freq, size_t ch, bool tx) const;
     bool tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) const;
     bool copy_latest_pulses(size_t count, std::vector<std::complex<float>>& out, uint64_t& first) const;

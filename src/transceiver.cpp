@@ -27,11 +27,10 @@ transceiver::transceiver(const config& conf) : cfg(conf) {
     if (conf.verbose > 1) {
         std::cout << boost::format("Using Device: %s") % usrp->get_pp_string() << std::endl;
     }
-
-    // For an external 10 MHz / PPS reference, use set_clock_source("external"),
-    // set_time_source("external") and set_time_next_pps().
-    usrp->set_clock_source("internal");
-    usrp->set_time_source("internal");
+    if (conf.verbose) {
+        std::cout << boost::format("[%s] Clock and time source: %s") % NOW() % cfg.clock_source << std::endl;
+    }
+    usrp->set_sync_source(cfg.clock_source, cfg.clock_source);
     if (conf.verbose) {
         std::cout << boost::format("[%s] Setting device timestamp to 0...") % NOW() << std::endl;
     }
@@ -418,33 +417,6 @@ void transceiver::reconfigure(const config& conf) {
 
 #pragma endregion
 
-#pragma region PACE
-
-// Waits until the RX stream reaches tick (RX samples since t_rx), that is until the device
-// clock has passed t_rx + tick / rate. Returns false if the workers are stopping.
-//
-// This is how transmitter() keeps pace with the device without any host-device
-// clock mapping. recv() only returns samples the device has produced, so rx_tick advances
-// exactly with the device clock. The host clock only times each short sleep, sized from the
-// samples still missing, and every wake-up checks rx_tick again, so host errors (drift, a
-// late wake-up) never add up. A tick at or below rx_tick returns at once: before t0 rx_tick
-// is 0, so every tick up to 0 passes, which lets the threads queue their first pulses.
-bool transceiver::wait_for_tick(int64_t tick) const {
-    const double rate = rx_rate();
-    while (want_active) {
-        const int64_t now = rx_tick.load(std::memory_order_relaxed);
-        if (now >= tick) {
-            return true;
-        }
-        // At least 100 us, so a wait that is nearly done does not spin
-        const double secs = std::max(double(tick - now) / rate, 100e-6);
-        std::this_thread::sleep_for(std::chrono::duration<double>(secs));
-    }
-    return false;
-}
-
-#pragma endregion
-
 #pragma region TX
 
 // Sends one timed burst per pulse. Between bursts the radio outputs zeros on its own,
@@ -543,9 +515,10 @@ void transceiver::transmitter() const {
     // send() returns once the samples are buffered, not sent. Stay about max_lead ahead of
     // the device, or a stop would wait for every pulse queued far into the future. The lead
     // is counted in pulses: pulse k is queued once the RX stream has reached pulse k - lead
-    // (see wait_for_tick()). The first lead pulses are queued right away, before t0.
-    const auto max_lead         = std::chrono::milliseconds(50);
-    const int64_t lead          = std::max<int64_t>(1, std::llround(0.050 * rate / double(tx_period)));
+    // (see wait_for_pulse below). The first lead pulses are queued right away, before t0.
+    const auto max_lead = std::chrono::milliseconds(50);
+    const int64_t lead =
+        std::max<int64_t>(1, std::llround(std::chrono::duration<double>(max_lead).count() * rate / double(tx_period)));
     const int64_t tx_period_i64 = int64_t(tx_period);
     const int64_t rx_period_i64 = int64_t(rx_period);
     if (cfg.verbose > 1) {
@@ -596,10 +569,35 @@ void transceiver::transmitter() const {
         return false;
     };
 
+    // Waits until the RX stream reaches the start of pulse j, that is until the device clock
+    // has passed t_rx + j * rx_period / rx_rate(). Returns false if the workers are stopping.
+    //
+    // This is how this thread keeps pace with the device without any host-device clock
+    // mapping. recv() only returns samples the device has produced, so rx_tick advances
+    // exactly with the device clock. The host clock only times each short sleep, sized from the
+    // samples still missing, and every wake-up checks rx_tick again, so host errors (drift, a
+    // late wake-up) never add up. A pulse at or below rx_tick returns at once: before t0 rx_tick
+    // is 0, so every j up to 0 passes, which lets the thread queue its first lead pulses.
+    //
+    // rx_tick counts RX samples, so this uses the RX rate, not rate (the TX rate) above.
+    const double rx_rate_hz   = rx_rate();
+    const auto wait_for_pulse = [this, rx_rate_hz, rx_period_i64](int64_t j) {
+        const int64_t tick = j * rx_period_i64;
+        while (want_active) {
+            const int64_t now = rx_tick.load(std::memory_order_relaxed);
+            if (now >= tick) {
+                return true;
+            }
+            // At least 100 us, so a wait that is nearly done does not spin
+            const double secs = std::max(double(tick - now) / rx_rate_hz, 100e-6);
+            std::this_thread::sleep_for(std::chrono::duration<double>(secs));
+        }
+        return false;
+    };
+
     uint64_t k = 0;
     while (want_active) {
-        // rx_tick counts RX samples: pulse k - lead starts at (k - lead) * rx_period there
-        if (!wait_for_tick((int64_t(k) - lead) * rx_period_i64)) {
+        if (!wait_for_pulse(int64_t(k) - lead)) {
             break;
         }
         // The waveform of pulse k starts at t0 + k * tx_period; the burst pad samples earlier

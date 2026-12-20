@@ -191,6 +191,7 @@ bool config::read(const std::string& path) {
         ("addr",               po::value<std::string>(&addr))
         ("mgmt_addr",          po::value<std::string>(&mgmt_addr))
         ("master_clock_rate",  po::value<double>(&master_clock_rate))
+        ("clock_source",       po::value<std::string>(&clock_source))
         ("args",               po::value<std::string>(&args))
         ("tx_decimation",      po::value<int>(&tx_decimation))
         ("rx_decimation",      po::value<int>(&rx_decimation))
@@ -351,6 +352,13 @@ void config::validate() const {
         throw std::invalid_argument(
             str(boost::format("rx_decimation = %d must be a whole multiple of tx_decimation = %d (e.g. %d, %d, %d)") %
                 rx_decimation % tx_decimation % tx_decimation % (2 * tx_decimation) % (4 * tx_decimation)));
+    }
+
+    // The N310's references. UHD would reject another name too, but only after the device
+    // is opened.
+    if (clock_source != "internal" && clock_source != "external" && clock_source != "gpsdo") {
+        throw std::invalid_argument(
+            str(boost::format("clock_source = %s: use internal, external or gpsdo") % clock_source));
     }
 
     // trig_delay(): from the ATR edge to the RF's 50% point. ATR raises the pin when the
