@@ -47,10 +47,15 @@ class MiraEditorProvider {
         let auto = true; // the page's Auto button, sent with every "ready" and "auto" message
         /** @type {NodeJS.Timeout | undefined} */
         let timer;
+        let last = ""; // mtime and size of the capture last sent, to tell when it changed
 
         const send = async () => {
             try {
-                const [bytes, stat] = await Promise.all([vscode.workspace.fs.readFile(uri), vscode.workspace.fs.stat(uri)]);
+                // stat before reading: if trxd replaces the file in between, the next poll
+                // sees a stamp that differs from `last` and reads it again
+                const stat = await vscode.workspace.fs.stat(uri);
+                const bytes = await vscode.workspace.fs.readFile(uri);
+                last = `${stat.mtime}:${stat.size}`;
                 // readFile can return a Node Buffer, which is a view into a larger, shared
                 // block of memory (byteOffset > 0). postMessage sends the whole underlying
                 // ArrayBuffer, so the page would see the file at the wrong offset. Send a
@@ -79,6 +84,25 @@ class MiraEditorProvider {
         watcher.onDidChange(changed);
         watcher.onDidCreate(changed);
 
+        // The watcher alone is not enough: for a file inside the workspace, VS Code serves
+        // it from the workspace's own watcher, which skips every path matched by the
+        // files.watcherExclude setting (a "**/data/**" there silences it without any
+        // error). So also poll: a stat() per second is cheap, and a capture whose mtime or
+        // size differs from the one last sent is read again.
+        const poll = setInterval(async () => {
+            if (!auto) {
+                return;
+            }
+            try {
+                const stat = await vscode.workspace.fs.stat(uri);
+                if (`${stat.mtime}:${stat.size}` !== last) {
+                    changed();
+                }
+            } catch {
+                // the file is gone for the moment (between trxd's remove and rename): wait
+            }
+        }, 1000);
+
         panel.webview.onDidReceiveMessage(async (msg) => {
             switch (msg.type) {
                 case "ready": // the page has loaded and can take a capture
@@ -102,6 +126,7 @@ class MiraEditorProvider {
 
         panel.onDidDispose(() => {
             clearTimeout(timer);
+            clearInterval(poll);
             watcher.dispose();
         });
     }

@@ -4,7 +4,8 @@ A VS Code extension that opens the `.mira` captures trxd writes (`data/rx_sample
 with the same four rows of plots per channel as `util/dataview.py`: I/Q and power of one
 pulse, phase and power of all pulses.
 
-- **Auto** reloads when trxd writes a new capture (on by default), **Refresh** reloads now
+- **Auto** reloads when trxd writes a new capture (on by default; it polls the file every
+  second, so it works even when `files.watcherExclude` covers `data/`), **Refresh** reloads now
 - **< >** or the Left / Right arrow keys step through the pulses
 - **Save PNG** saves the plots as `dataview_YYYYMMDD_hhmmss.png` next to the capture
 - Hover over a plot to read channel, pulse, gate, I, Q, power and phase
@@ -39,7 +40,7 @@ When the layout changes, bump the version in `write_capture()` and update `load(
 ```
 cd vscode-mira
 npx @vscode/vsce package --allow-missing-repository --skip-license
-code --install-extension mira-capture-viewer-0.2.1.vsix
+code --install-extension mira-capture-viewer-1.0.0.vsix
 ```
 
 To work on it: open `vscode-mira/` in VS Code and press F5. To use another viewer for a

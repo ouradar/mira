@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <iostream>
 #include <type_traits>
+#include <vector>
 
 namespace po = boost::program_options;
 
@@ -68,6 +69,77 @@ void parse_array(const std::string& key, const std::string& text, std::array<T, 
     out = values;
 }
 
+// Splits the trigger window widths, "pulse, pulse+4e-6, 1e-6, 0", into exactly N values. A
+// number is a fixed width (follow false); "pulse" alone or followed by a signed padding
+// follows the pulse (follow true, width = the padding). Spaces around the sign are allowed
+// ("pulse + 4e-6") within one comma-separated item: commas separate the windows, and so do
+// spaces between plain numbers, as in the other arrays.
+template <size_t N>
+void parse_trig_widths(const std::string& key, const std::string& text, std::array<bool, N>& follow,
+                       std::array<double, N>& width) {
+    const auto fail = [&]() {
+        return std::runtime_error(str(boost::format("%s needs %u widths (seconds, or pulse with an optional signed "
+                                                    "padding, as in pulse+4e-6), got \"%s\"") %
+                                      key % N % text));
+    };
+
+    // The tokens, with "pulse" joined to the sign and number that follow it in the same item
+    std::vector<std::string> tokens;
+    std::istringstream items(text);
+    std::string item;
+    while (std::getline(items, item, ',')) {
+        std::istringstream in(item);
+        std::vector<std::string> words;
+        std::string word;
+        while (in >> word) {
+            words.push_back(word);
+        }
+        for (size_t i = 0; i < words.size(); i++) {
+            std::string token = words[i];
+            if (token.rfind("pulse", 0) == 0) {
+                // "pulse" + "+4e-6", "pulse" + "+" + "4e-6", "pulse+" + "4e-6"
+                while (i + 1 < words.size() &&
+                       ((token == "pulse" && (words[i + 1][0] == '+' || words[i + 1][0] == '-')) ||
+                        token.back() == '+' || token.back() == '-')) {
+                    token += words[++i];
+                }
+            }
+            tokens.push_back(token);
+        }
+    }
+    if (tokens.size() != N) {
+        throw fail();
+    }
+
+    std::array<bool, N> f;
+    std::array<double, N> w;
+    for (size_t k = 0; k < N; k++) {
+        std::string number = tokens[k];
+        f[k]               = number.rfind("pulse", 0) == 0;
+        if (f[k]) {
+            number.erase(0, 5);
+            if (number.empty()) {
+                w[k] = 0.0;
+                continue;
+            }
+            if (number[0] != '+' && number[0] != '-') {
+                throw fail();
+            }
+        }
+        size_t used = 0;
+        try {
+            w[k] = std::stod(number, &used);
+        } catch (const std::exception&) {
+            used = 0;
+        }
+        if (used == 0 || used != number.size()) {
+            throw fail();
+        }
+    }
+    follow = f;
+    width  = w;
+}
+
 }  // namespace
 
 std::string config::device_args() const {
@@ -84,6 +156,16 @@ std::string config::device_args() const {
     if (master_clock_rate > 0) add(str(boost::format("master_clock_rate=%.0f") % master_clock_rate));
     add(args);
     return out;
+}
+
+std::string config::trig_window_text(size_t k) const {
+    if (!trig_window_follow[k]) {
+        return str(boost::format("%g") % trig_window_width[k]);
+    }
+    if (trig_window_width[k] == 0.0) {
+        return "pulse";
+    }
+    return str(boost::format("pulse%+g") % trig_window_width[k]);
 }
 
 bool config::read(const std::string& path) {
@@ -150,7 +232,7 @@ bool config::read(const std::string& path) {
             parse_array("trig_window_delay", trig_window_delay_text, trig_window_delay);
         }
         if (vm.count("trig_window_width")) {
-            parse_array("trig_window_width", trig_window_width_text, trig_window_width);
+            parse_trig_widths("trig_window_width", trig_window_width_text, trig_window_follow, trig_window_width);
         }
         if (vm.count("trig_window_pins")) {
             parse_array("trig_window_pins", trig_window_pins_text, trig_window_pins);
@@ -289,9 +371,21 @@ void config::validate() const {
     unsigned long taken = 0;
     for (size_t k = 0; k < num_trig_windows; k++) {
         const char name = char('A' + k);
-        if (!(trig_window_width[k] >= 0.0) || !std::isfinite(trig_window_delay[k])) {
+        if (!std::isfinite(trig_window_delay[k]) || !std::isfinite(trig_window_width[k])) {
+            throw std::invalid_argument(
+                str(boost::format("trigger window %c: delay %g s and width %s must be numbers") % name %
+                    trig_window_delay[k] % trig_window_text(k)));
+        }
+        if (!trig_window_follow[k] && trig_window_width[k] < 0.0) {
             throw std::invalid_argument(
                 str(boost::format("trigger window %c: width %g s must be 0 or more") % name % trig_window_width[k]));
+        }
+        // A following window needs a positive width. transceiver::setup_trigger() checks again
+        // with the pulse in whole TX samples; this catches it before the device is opened.
+        if (trig_window_follow[k] && !(pulse_width + trig_window_width[k] > 0.0)) {
+            throw std::invalid_argument(
+                str(boost::format("trigger window %c: width %s = %.3f us %+.3f us is not positive") % name %
+                    trig_window_text(k) % (pulse_width * 1e6) % (trig_window_width[k] * 1e6)));
         }
         if (trig_window_pins[k] & ~0xFFFUL) {
             throw std::invalid_argument(

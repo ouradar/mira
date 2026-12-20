@@ -75,19 +75,35 @@ class config {
     double trig_offset = 0.56e-6;
 
     // The trigger windows A to D (index 0 to 3), made by the FPGA's trigger shaper (see
-    // transceiver::setup_trigger()). Window k is active from trig_window_delay[k] to
-    // trig_window_delay[k] + trig_window_width[k] after the 50% point of each RF pulse's
-    // rising edge, in seconds, on the front-panel pins in the bit mask trig_window_pins[k]
-    // (bit i = FP0 data[i], pins 0 to 11). A window with width 0 is off and holds its pins at
-    // the inactive level: low, or high with trig_window_invert[k] (active low). A pin belongs
+    // transceiver::setup_trigger()). Window k is active from trig_window_delay[k] after the
+    // 50% point of each RF pulse's rising edge, in seconds, for a width, on the front-panel
+    // pins in the bit mask trig_window_pins[k] (bit i = FP0 data[i], pins 0 to 11). The width
+    // is one of two kinds, set by trig_window_follow[k]:
+    //   following (true): the pulse width plus trig_window_width[k], the padding (any sign,
+    //     as long as the sum is positive). The pulse is the one the radio sends, whole TX
+    //     samples (transceiver::tx_pulse_samps()), so with delay 0 and padding 0 the window
+    //     closes at the 50% point of the RF's falling edge, and it follows pulse_width;
+    //   fixed (false): trig_window_width[k] seconds, whatever the pulse. Width 0 turns the
+    //     window off.
+    // In the preference file both come from the one key trig_window_width, a number for a
+    // fixed width or "pulse" with an optional signed padding for a following one:
+    // "trig_window_width = pulse, pulse+4e-6, 1e-6, 0". An off window holds its pins at the
+    // inactive level: low, or high with trig_window_invert[k] (active low). A pin belongs
     // to one window at most. A negative delay opens the window before the RF; when that is
     // earlier than the ATR edge itself, each burst starts with zeros (transceiver::
     // tx_pad_samps()). A window must close before the next pulse's burst starts.
     static constexpr size_t num_trig_windows                       = 4;
     std::array<double, num_trig_windows> trig_window_delay         = {0.0, 0.0, 0.0, 0.0};
-    std::array<double, num_trig_windows> trig_window_width         = {80.0e-6, 0.0, 0.0, 0.0};
+    std::array<bool, num_trig_windows> trig_window_follow          = {true, false, false, false};
+    std::array<double, num_trig_windows> trig_window_width         = {0.0, 0.0, 0.0, 0.0};
     std::array<unsigned long, num_trig_windows> trig_window_pins   = {0x003, 0x00C, 0x030, 0x000};
     std::array<unsigned long, num_trig_windows> trig_window_invert = {0, 0, 0, 0};
+
+    // Window k is on: it follows the pulse, or has a fixed width above 0
+    bool trig_window_on(size_t k) const { return trig_window_follow[k] || trig_window_width[k] > 0.0; }
+
+    // Window k's width as written in the preference file: "pulse", "pulse+4e-06" or "1e-06"
+    std::string trig_window_text(size_t k) const;
 
     // Health monitoring (see monitor()): how often to read the sensors (and to
     // save a capture to data/rx_samples.mira), and the motherboard temperature above
@@ -138,7 +154,8 @@ class config {
     // Checks that rx_decimation and tx_decimation are decimations the FPGA can build (see
     // rx_decimation above), that rx_decimation is a whole multiple of tx_decimation, that
     // trig_delay() is not negative, and that the trigger windows have valid widths and pins
-    // (the checks that need the sample rates are in transceiver::setup_trigger()). Throws
+    // (the checks that need the sample rates, and so the pulse in whole samples, are in
+    // transceiver::setup_trigger()). Throws
     // std::invalid_argument otherwise. main() calls it
     // before opening the device, transceiver::reconfigure() before stopping the threads.
     void validate() const;

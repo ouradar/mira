@@ -59,6 +59,16 @@ class transceiver {
     // samples, rounded up. The waveform, and so the RF and the RX range zero, stay where they
     // are. 0 without the shaper.
     size_t tx_pad_samps() const;
+    // Trigger window k's width in master clock ticks. A window that follows the pulse
+    // (config::trig_window_follow) is the pulse the radio sends, tx_pulse_samps() whole TX
+    // samples, plus its padding, so it changes with pulse_width and stays exact in ticks: with
+    // padding 0 it closes at the 50% point of the RF's falling edge, which comes
+    // tx_pulse_samps() samples after the rising one. A fixed window is its width alone. Not
+    // checked here (setup_trigger() does): it may be 0 or less.
+    int64_t trig_window_ticks(size_t k) const {
+        const int64_t extra = std::llround(cfg.trig_window_width[k] * clock_rate());
+        return cfg.trig_window_follow[k] ? int64_t(tx_pulse_samps()) * tx_decim() + extra : extra;
+    }
     // Signed: a negative rx_offset (as when measuring it) can make rx_delay() negative, which
     // only means that range zero is before the burst start
     int64_t rx_delay_samps() const { return std::llround(cfg.rx_delay() * rx_rate()); }

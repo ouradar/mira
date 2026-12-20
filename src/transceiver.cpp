@@ -89,7 +89,7 @@ void transceiver::setup() {
     tune_req.dsp_freq_policy = uhd::tune_request_t::POLICY_MANUAL;
     tune_req.dsp_freq        = 0.0;
 
-    const size_t period = tx_prt_samps();
+    const size_t tx_period = tx_prt_samps();
 
     // TX/RX is the N310's only transmit port; RX2 keeps the receiver off the TX/RX switch.
     // Each AD9371 shares one LO between channels 0 and 1.
@@ -116,7 +116,7 @@ void transceiver::setup() {
                       << std::endl;
         }
 
-        // A frequency error accumulates: pulse k is off by k * error * period / rate cycles.
+        // A frequency error accumulates: pulse k is off by k * error * tx_period / rate cycles.
         //
         // The error cannot be read below the resolution of the reported frequency. UHD gives
         // RF as a double: below 300 MHz it is rfic - lowband, two ~2 GHz doubles, and a double
@@ -133,7 +133,7 @@ void transceiver::setup() {
                              best_freq
                       << std::endl;
         } else {
-            const double cycles   = tx_actual * double(period) / rate;
+            const double cycles   = tx_actual * double(tx_period) / rate;
             const double step_deg = 360.0 * (cycles - std::round(cycles));
             std::cout << boost::format(
                              "[%s] TX ch %u actual %.6f Hz (%+.3g Hz off), phase step %.3g deg/pulse (%.3g "
@@ -148,7 +148,7 @@ void transceiver::setup() {
             std::cerr << boost::format(
                              "[%s] WARNING: ch %u RX %.6f Hz != TX %.6f Hz, echo phase drifts %.3g deg/pulse") %
                              NOW() % ch % rx_actual % tx_actual %
-                             (360.0 * (rx_actual - tx_actual) * double(period) / rate)
+                             (360.0 * (rx_actual - tx_actual) * double(tx_period) / rate)
                       << std::endl;
         }
 
@@ -241,24 +241,25 @@ void transceiver::setup_trigger() {
     for (size_t k = 0; k < config::num_trig_windows; k++) {
         const char name     = char('A' + k);
         const uint32_t mask = uint32_t(cfg.trig_window_pins[k]);
-        const bool on       = cfg.trig_window_width[k] > 0.0;
+        const bool on       = cfg.trig_window_on(k);
         const bool invert   = cfg.trig_window_invert[k] != 0;
         // The shaper counts from the burst start; the waveform starts pad later
         const int64_t delay_ticks = std::llround((pad + cfg.trig_delay() + cfg.trig_window_delay[k]) * clock);
-        const int64_t width_ticks = std::llround(cfg.trig_window_width[k] * clock);
+        const int64_t width_ticks = trig_window_ticks(k);
+        const double width_s      = double(width_ticks) / clock;
         if (on) {
             if (delay_ticks < 0 || delay_ticks > max_ticks || width_ticks < 1 || width_ticks > max_ticks) {
                 throw std::runtime_error(
-                    str(boost::format("trigger window %c: delay %d ticks and width %d ticks must be 0 to %d and 1 "
-                                      "to %d") %
-                        name % delay_ticks % width_ticks % max_ticks % max_ticks));
+                    str(boost::format("trigger window %c (width %s): delay %d ticks and width %d ticks must be 0 to %d "
+                                      "and 1 to %d") %
+                        name % cfg.trig_window_text(k) % delay_ticks % width_ticks % max_ticks % max_ticks));
             }
             // The next burst's edge restarts the window: it must have closed by then
             if (delay_ticks + width_ticks > prt) {
-                throw std::runtime_error(str(boost::format("trigger window %c (%.3f us + %.3f us after the RF) does "
-                                                           "not end before the next pulse's burst") %
-                                             name % (cfg.trig_window_delay[k] * 1e6) %
-                                             (cfg.trig_window_width[k] * 1e6)));
+                throw std::runtime_error(str(boost::format("trigger window %c (%.3f us + %.3f us after the RF, width "
+                                                           "%s) does not end before the next pulse's burst") %
+                                             name % (cfg.trig_window_delay[k] * 1e6) % (width_s * 1e6) %
+                                             cfg.trig_window_text(k)));
             }
             window[k] = (1u << 31) | uint32_t(delay_ticks);
             width[k]  = uint32_t(width_ticks);
@@ -275,11 +276,16 @@ void transceiver::setup_trigger() {
         pins |= mask;
         if (mask && cfg.verbose) {
             if (on) {
+                // A following window also shows the pulse and padding its width comes from
+                const std::string from = cfg.trig_window_follow[k] ? str(boost::format(", pulse %.3f us %+.3f us") %
+                                                                         (double(tx_pulse_samps()) / tx_rate() * 1e6) %
+                                                                         (cfg.trig_window_width[k] * 1e6))
+                                                                   : "";
                 std::cout << boost::format(
-                                 "[%s] Trigger window %c on pins 0x%03x: %.3f us to %.3f us from the RF's 50%% point%s "
-                                 "(%d + %d ticks from the burst start)") %
+                                 "[%s] Trigger window %c on pins 0x%03x: %.3f us to %.3f us from the RF's 50%% point "
+                                 "(%.3f us%s)%s (%d + %d ticks from the burst start)") %
                                  NOW() % name % mask % (cfg.trig_window_delay[k] * 1e6) %
-                                 ((cfg.trig_window_delay[k] + cfg.trig_window_width[k]) * 1e6) %
+                                 ((cfg.trig_window_delay[k] + width_s) * 1e6) % (width_s * 1e6) % from %
                                  (invert ? ", active low" : "") % delay_ticks % width_ticks
                           << std::endl;
             } else {
@@ -341,7 +347,7 @@ size_t transceiver::tx_pad_samps() const {
     // The earliest window opening, in seconds from the ATR edge of a burst with no padding
     double earliest = 0.0;
     for (size_t k = 0; k < config::num_trig_windows; k++) {
-        if (cfg.trig_window_width[k] > 0.0) {
+        if (cfg.trig_window_on(k)) {
             earliest = std::min(earliest, cfg.trig_delay() + cfg.trig_window_delay[k]);
         }
     }
@@ -444,25 +450,31 @@ bool transceiver::wait_for_tick(int64_t tick) const {
 // Sends one timed burst per pulse. Between bursts the radio outputs zeros on its own,
 // so the gaps are not underflows.
 void transceiver::transmitter() const {
-    // One PRT, in TX samples (not to scale):
+    // One PRT of pulse k, in TX samples (not to scale). The boxes are the burst, the only
+    // samples sent; in the idle gap nothing is sent and the radio outputs zeros on its own.
     //
-    //         k * period                                                (k + 1) * period
-    //         v                                                         v
-    //   +-----+---------------+                                   +-----+---------------+
-    //   | pad |    waveform   |   zeros   |  idle: radio outputs 0 | pad |    waveform   |
-    //   +-----+               +-----------+-----------------------+-----+               +--
-    //   |     |<--- width --->|<- tail -->|
-    //   |<------------ burst ------------>|
-    //         |<----------------------- period ------------------------>|
+    //   t_burst   t0 + k * tx_period                                         t0 + (k + 1) * tx_period
+    //   v         v                                                          v
+    //   +---------+-----------------+-----------+                  +---------+-------------
+    //   |   pad   |    waveform     |   tail    |      idle        |   pad   |    waveform
+    //   |  zeros  |                 | 32 zeros  | radio outputs 0  |  zeros  |
+    //   +---------+-----------------+-----------+                  +---------+-------------
+    //   |<- pad ->|<---- width ---->|<-- tail ->|
+    //   |<--------------- burst --------------->|
+    //             |<----------------------- tx_period ---------------------->|
+    //   ^         ^
+    //   |         +-- the waveform starts: its RF 50% point comes trig_delay() later
+    //   +-- the burst starts: tx_running rises and the trigger windows count from here
     //
-    // The pulse times (k * period from t0) are where the waveform starts: the RF and the RX
+    // The pulse times (t0 + k * tx_period) are where the waveform starts: the RF and the RX
     // range zero are counted from there. pad (tx_pad_samps(), usually 0) moves only the
-    // burst start, and with it the ATR edge the trigger windows count from.
+    // burst start, t_burst, and with it the ATR edge the trigger windows count from, for
+    // windows that open more than trig_delay() before the RF. The tail flushes the DUC.
 
-    const size_t period    = tx_prt_samps();
-    const size_t width     = tx_pulse_samps();
+    const size_t tx_period = tx_prt_samps();
+    const size_t rx_period = rx_prt_samps();
     const size_t pad       = tx_pad_samps();
-    const size_t rx_period = rx_prt_samps();  // the same PRT, in the RX samples wait_for_tick() counts
+    const size_t width     = tx_pulse_samps();
 
     if (cfg.verbose > 1) {
         std::cout << boost::format("[%s] Creating the TX streamer...") % NOW() << std::endl;
@@ -483,7 +495,8 @@ void transceiver::transmitter() const {
         std::cout
             << boost::format(
                    "[%s] TX rate %f Msps, PRT %u samples (%.4f kHz), pulsewidth %u samples (%.4f us) on %u channels") %
-                   NOW() % (rate * 1e-6) % period % (rate / period * 1e-3) % width % (width / rate * 1e6) % num_channels
+                   NOW() % (rate * 1e-6) % tx_period % (rate / tx_period * 1e-3) % width % (width / rate * 1e6) %
+                   num_channels
             << std::endl;
     }
 
@@ -493,10 +506,10 @@ void transceiver::transmitter() const {
     const size_t burst = pad + width + tail;
     std::vector<std::complex<float>> pulse(burst, {0.0F, 0.0F});
 
-    if (burst > period) {
+    if (burst > tx_period) {
         throw std::runtime_error(
             str(boost::format("TX burst (%u + %u + %u samples) is longer than the PRT (%u samples)") % pad % width %
-                tail % period));
+                tail % tx_period));
     }
     if (pad > 0 && cfg.verbose) {
         std::cout << boost::format("[%s] TX bursts start %u samples (%.3f us) before the waveform, for the trigger") %
@@ -532,8 +545,8 @@ void transceiver::transmitter() const {
     // is counted in pulses: pulse k is queued once the RX stream has reached pulse k - lead
     // (see wait_for_tick()). The first lead pulses are queued right away, before t0.
     const auto max_lead         = std::chrono::milliseconds(50);
-    const int64_t lead          = std::max<int64_t>(1, std::llround(0.050 * rate / double(period)));
-    const int64_t period_i64    = int64_t(period);
+    const int64_t lead          = std::max<int64_t>(1, std::llround(0.050 * rate / double(tx_period)));
+    const int64_t tx_period_i64 = int64_t(tx_period);
     const int64_t rx_period_i64 = int64_t(rx_period);
     if (cfg.verbose > 1) {
         std::cout << boost::format("[%s] TX queues %d pulses ahead of the RX stream") % NOW() % lead << std::endl;
@@ -587,12 +600,11 @@ void transceiver::transmitter() const {
     while (want_active) {
         // rx_tick counts RX samples: pulse k - lead starts at (k - lead) * rx_period there
         if (!wait_for_tick((int64_t(k) - lead) * rx_period_i64)) {
-            break;  // stopping
+            break;
         }
-        // The waveform of pulse k starts at t0 + k * period; the burst pad samples earlier
-        // (t0 is 0.25 s ahead, so the first burst's start is still in the future)
+        // The waveform of pulse k starts at t0 + k * tx_period; the burst pad samples earlier
         const uhd::time_spec_t t_burst =
-            t0 + uhd::time_spec_t::from_ticks(int64_t(k) * period_i64 - int64_t(pad), rate);
+            t0 + uhd::time_spec_t::from_ticks(int64_t(k) * tx_period_i64 - int64_t(pad), rate);
 
         size_t sent = 0;
         if (cfg.tx_enable && !send_burst(tx_stream, pulse.data(), burst, t_burst, sent) &&
@@ -618,8 +630,8 @@ void transceiver::transmitter() const {
     // About lead ACKs short at stop is normal: the last bursts may still be queued when the
     // messengers stop. More than that means TX events went missing. One known cause is too
     // many events per second for one radio (see messenger.hpp); another is ACKs that stop
-    // for good partway through a run, seen after ~1200 s at 2000 pulses/s (monitor() logs
-    // when). Either way the underflow and late counts above may be short too.
+    // for good partway through a run (monitor() logs when). Either way the underflow and
+    // late counts above may be short too.
     const size_t sent = cfg.tx_enable ? k : 0;
     if (pulse_acks + size_t(lead) < sent) {
         std::cerr << boost::format(
@@ -635,9 +647,8 @@ void transceiver::transmitter() const {
 #pragma region RX
 
 void transceiver::receiver() const {
-    // In RX samples: with rx_decimation != tx_decimation, the PRT has a different number
-    // of samples here than in transmitter()
-    const size_t period = rx_prt_samps();
+    // One PRT of pulse
+    const size_t rx_period = rx_prt_samps();
 
     if (cfg.verbose > 1) {
         std::cout << boost::format("[%s] Creating the RX streamer...") % NOW() << std::endl;
@@ -657,7 +668,7 @@ void transceiver::receiver() const {
 
     if (cfg.verbose) {
         std::cout << boost::format("[%s] RX rate %f Msps, PRT %u samples, %u channels, %u spb") % NOW() %
-                         (1.0e-6 * rate) % period % num_channels % spb
+                         (1.0e-6 * rate) % rx_period % num_channels % spb
                   << std::endl;
     }
 
@@ -670,9 +681,12 @@ void transceiver::receiver() const {
     // recv() takes one pointer per channel: the channel rows of the current ring slot
     std::vector<void*> buffs(num_channels);
 
+    // The exact rx_delay() too: gate 0 is it rounded to whole samples, so the leakage's 50%
+    // point sits at gate rx_delay - delay_samps, within half a sample (util/calibrate.py)
     if (cfg.verbose) {
-        std::cout << boost::format("[%s] RX range zero is %u samples (%.3f us) after each waveform start") % NOW() %
-                         delay_samps % (delay_samps / rate * 1e6)
+        std::cout << boost::format(
+                         "[%s] RX range zero is %u samples (%.3f us) after each waveform start (exact %.4f)") %
+                         NOW() % delay_samps % (delay_samps / rate * 1e6) % (cfg.rx_delay() * rate)
                   << std::endl;
     }
     // Starting at t_rx, the sample count since t_rx gives the pulse and the range gate
@@ -701,9 +715,9 @@ void transceiver::receiver() const {
     while (want_active) {
         std::complex<float>* const pulse = rx_slot(k);
         for (size_t c = 0; c < num_channels; c++) {
-            buffs[c] = &pulse[c * period + offset];
+            buffs[c] = &pulse[c * rx_period + offset];
         }
-        const size_t num_samps = std::min<size_t>(spb, period - offset);
+        const size_t num_samps = std::min<size_t>(spb, rx_period - offset);
 
         size_t n = 0;
         try {
@@ -742,10 +756,10 @@ void transceiver::receiver() const {
             continue;
         }
 
-        // The time stamp tells where these samples belong: tick % period is the range gate
+        // The time stamp tells where these samples belong: tick % rx_period is the range gate
         if (md.has_time_spec) {
             const int64_t tick = (md.time_spec - t_rx).to_ticks(rate);
-            const size_t pos   = size_t(tick % period);
+            const size_t pos   = size_t(tick % rx_period);
 
             if (tick != next_tick) {
                 gap_count++;
@@ -759,15 +773,14 @@ void transceiver::receiver() const {
                 }
             }
             next_tick = tick + int64_t(n);
-            // The device clock for transmitter(). relaxed: a counter, it does not
-            // publish other data.
+            // The device clock for transmitter(). relaxed: a counter, it does not publish other data.
             rx_tick.store(next_tick, std::memory_order_relaxed);
             if (pos != offset) {
                 // Out of step (after an overflow): drop this pulse and resume at the
                 // right position, so the next pulse starts cleanly at range zero.
                 complete = false;
-                offset   = (pos + n) % period;
-                if (pos + n > size_t(period)) {
+                offset   = (pos + n) % rx_period;
+                if (pos + n > size_t(rx_period)) {
                     dropped_count++;
                 }
                 if (offset == 0) {
@@ -782,7 +795,7 @@ void transceiver::receiver() const {
         }
 
         offset += n;
-        if (offset < size_t(period)) {
+        if (offset < size_t(rx_period)) {
             continue;
         }
 
@@ -1053,8 +1066,8 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
 // the trigger feeds RX from a coupler at the amplifier output during the pulse, so gates
 // 0 to rx_pulse_samps() - 1 hold the TX pulse. cfg.rx_dbfs_to_dbm converts to dBm.
 bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) const {
-    const size_t period = rx_prt_samps();
-    const size_t width  = std::min(rx_pulse_samps(), period);
+    const size_t rx_period = rx_prt_samps();
+    const size_t width     = std::min(rx_pulse_samps(), rx_period);
 
     for (int k = 0; k < 3; k++) {
         // acquire: pairs with the release in receiver()
@@ -1066,7 +1079,7 @@ bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) cons
 
         dbfs.assign(num_channels, 0.0);
         for (size_t c = 0; c < num_channels; c++) {
-            const std::complex<float>* row = slot + c * period;
+            const std::complex<float>* row = slot + c * rx_period;
             double sum                     = 0.0;
             for (size_t i = 0; i < width; i++) {
                 sum += std::norm(row[i]);  // |x|^2

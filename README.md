@@ -82,7 +82,7 @@ Each time a burst starts on TX channel 0, the shaper opens up to 4 windows, A to
 
 ```
 trig_window_delay  = 0, -2e-6, 0, 0               # seconds from the 50% point of the RF pulse's rising edge
-trig_window_width  = 100e-6, 104e-6, 1e-6, 0      # seconds; 0 turns the window off
+trig_window_width  = pulse, pulse+4e-6, 1e-6, 0  # pulse[+-padding] follows the pulse; seconds: fixed, 0 = off
 trig_window_pins   = 0x003, 0x00C, 0x030, 0x000   # bit i = data[i]; a pin belongs to one window at most
 trig_window_invert = 0, 0, 0, 0                   # 1 = active low
 ```
@@ -95,6 +95,11 @@ With these values:
 | B | 2, 3 | from 2 µs before the pulse to 2 µs after it |
 | C | 4, 5 | a 1 µs marker at the start of the pulse |
 | D | none | off |
+
+A width is either fixed or follows the pulse:
+
+- A number, like `1e-6`, is a fixed width in seconds. `0` turns the window off, and its pins stay at the inactive level.
+- `pulse` is the pulse width, and `pulse+4e-6` or `pulse-1e-6` adds a padding to it, so the window changes with `pulse_width`. trxd uses the pulse the radio actually sends, `pulse_width` rounded to whole TX samples. With delay 0 and no padding, the window closes at the 50% point of the RF's falling edge.
 
 How the timing works:
 
@@ -109,6 +114,7 @@ The trigger uses only radio 0. TX channels 2 and 3 stay free.
 
 - `util/rigol-shot.py` can be used to get a screenshot of the scope
 - `util/dataview.py` to view the pulses captured by the transceiver, interactively or as a PNG
+- `util/calibrate.py` measures and verifies `rx_offset` after a hardware or master clock change (see [CALIBRATION.md](CALIBRATION.md))
 
 ## VS Code Plugin
 
