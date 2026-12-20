@@ -44,7 +44,7 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
 
     // setup the program options. verbose and args have no default_value(): an option
     // that is not on the command line then leaves its member alone in po::notify(), so
-    // the value from pref.conf or the environment stays.
+    // the value from pref.conf stays.
     // clang-format off
     po::options_description desc("options");
     desc.add_options()
@@ -52,9 +52,9 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
         ("version", "Show the version and exit.")
         ("pref", po::value<std::string>(&pref_file)->default_value(pref_file), "Preference file.")
         ("verbose", po::value<int>(&cfg.verbose), "Verbose output (0-2). Overrides the preference file.")
-        ("args", po::value<std::string>(&cfg.args), "USRP device args. Overrides UHD_CUSTOM_ENV_ARGS and the preference file.")
+        ("args", po::value<std::string>(&cfg.args), "Extra USRP device args, after the ones from the preference file (a key given here wins), e.g. addr=192.168.10.2.")
         ("duration", po::value<double>(&duration)->default_value(duration), "Duration of the test in seconds.")
-        ("no-tx", "Do not transmit: run RX and the trigger only.")
+        ("no-tx", "Do not transmit: run RX only (no trigger either).")
     ;
     // clang-format on
     po::variables_map vm;
@@ -74,25 +74,22 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
         return EXIT_SUCCESS;
     }
 
-    // Order of precedence, lowest first: the defaults in config, the preference
-    // file, UHD_CUSTOM_ENV_ARGS (args only), the command line. The command line was
-    // stored above but not yet notified, so its --pref is taken from vm here, and its
-    // other values are written over the file's by notify() below.
+    // Order of precedence, lowest first: the defaults in config, the preference file,
+    // the command line. The command line was stored above but not yet notified, so its
+    // --pref is taken from vm here, and its other values are written over the file's by
+    // notify() below.
     pref_file = vm["pref"].as<std::string>();
     if (!cfg.read(pref_file)) {
         std::cout << boost::format("[%s] No preference file %s, using the defaults") % NOW() % pref_file << std::endl;
-    }
-
-    // get environmental variable for USRP device args
-    const char* env_args = std::getenv("UHD_CUSTOM_ENV_ARGS");
-    if (env_args) {
-        cfg.args = std::string(env_args);
     }
 
     po::notify(vm);
     if (vm.count("no-tx")) {
         cfg.tx_enable = false;
     }
+
+    // Check the decimations and the trigger delay before opening the device
+    cfg.validate();
 
     transceiver trx(cfg);
     trx.setup();

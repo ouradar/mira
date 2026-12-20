@@ -8,16 +8,16 @@ Getting the project
 git clone https://github.com/ouradar/uhd-docker
 ```
 
-and a placeholder project `ruri`
+and a placeholder project `mira`
 
 ```
-git clone https://github.com/ouradar/ruri
+git clone https://github.com/ouradar/mira
 ```
 
-Then, create a symbolic link of `ruri` in `uhd-docker`
+Then, create a symbolic link of `mira` in `uhd-docker`
 ```
 cd uhd-docker
-ln -s ../ruri .
+ln -s ../mira .
 ```
 
 To build the base image and launch a container:

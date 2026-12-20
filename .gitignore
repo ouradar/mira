@@ -63,3 +63,6 @@ playground_c
 trxd
 gpio_pulse
 build/
+*.vsix
+
+hardware/

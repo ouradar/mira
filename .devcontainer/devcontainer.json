@@ -6,18 +6,24 @@
   // Docker's default RLIMIT_RTPRIO is 0, and /etc/security/limits.d is never applied
   // because docker exec does not go through PAM.
   "runArgs": ["--network=host", "--cap-add=NET_ADMIN", "--cap-add=SYS_NICE", "--ulimit", "rtprio=99"],
-  // Set environment variables inside the Devcontainer to assist UHD discovery
-  "containerEnv": {
-    "UHD_CUSTOM_ENV_ARGS": "type=n3xx,mgmt_addr=192.168.21.109,addr=192.168.10.2,master_clock_rate=125e6"
-  },
+  // Socket buffer limits of 32 MiB, as UHD recommends for 10 GbE, so its RX/TX sockets can grow
+  // past the 4 MiB default. They cannot be set from the dev container: /proc/sys is read-only
+  // there, and Docker rejects --sysctl net.* with --network=host. They belong to Docker's Linux VM,
+  // so a throwaway privileged container sets them there before every start (the VM resets them
+  // when Docker restarts); with --network=host the dev container sees the VM's values.
+  "initializeCommand": "docker run --rm --privileged --network=host alpine sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432",
   "remoteUser": "vscode",
+  // Mount the repo at the same path as on the host: Claude Code files sessions and memory
+  // under ~/.claude/projects/<path with / replaced by ->, so matching paths share the history
+  "workspaceMount": "source=${localWorkspaceFolder},target=${localWorkspaceFolder},type=bind",
+  "workspaceFolder": "${localWorkspaceFolder}",
   // Share the host's Claude Code config/credentials with the container
   "mounts": [
     "source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind,consistency=cached",
     "source=${localEnv:HOME}/.claude.json,target=/home/vscode/.claude.json,type=bind"
   ],
-  // UHD 4.9 (matching the N310) is built into /opt/uhd-4.9 by the Dockerfile
-  "postCreateCommand": "gcc --version && make --version | head -n1 && /opt/uhd-4.9/bin/uhd_config_info --version",
+  // UHD from the Ettus PPA, which must match the N310 (4.11)
+  "postCreateCommand": "gcc --version && make --version | head -n1 && uhd_config_info --version",
   "customizations": {
     "vscode": {
       "extensions": ["ms-vscode.cpptools", "ms-vscode.cpptools-extension-pack", "ms-vscode.makefile-tools", "anthropic.claude-code"],
