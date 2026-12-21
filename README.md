@@ -20,6 +20,8 @@ trxd
 
 trxd --duration 10
 
+trxd --duration 10 --prf 2000  # override the preference file for this run (Hz)
+
 trxd --version --duration 10
 ```
 
@@ -127,9 +129,25 @@ The trigger uses only radio 0. TX channels 2 and 3 stay free.
 
 ## Utilities
 
-- `util/rigol-shot.py` can be used to get a screenshot of the scope
+- `util/rigol-shot.py` captures the Rigol DS1204B screen. Optional signed front-panel steps apply before capture, scale first. `--scale -1` zooms in one step and `--offset 2` increases the displayed delay two steps (40 ns per step at 1 µs/div). Settings persist on the scope.
 - `util/dataview.py` to view the pulses captured by the transceiver, interactively or as a PNG
 - `util/calibrate.py` measures and verifies `rx_offset` after a hardware or master clock change (see [CALIBRATION.md](CALIBRATION.md))
+
+### Center the triggering pulse
+
+Set the Rigol DS1204B to trigger on the rising edge of CH3, connected to a window that opens at the RF rise (window A with zero delay). From the repo root, run:
+
+```sh
+python3 util/rigol-shot.py --center
+python3 util/rigol-shot.py --prf 1475
+python3 util/rigol-shot.py --pulse-width 20e-6 --timebase 2e-6
+```
+
+Each command adjusts the scope and saves a PNG. The utility reads timing from `pref.conf` (or `--pref FILE`). Overrides apply only to the scope calculation. Run `trxd` separately for a live waveform.
+
+The scope shows the pulse that caused the trigger. The delay is half the pulse width rounded to TX samples, so changing PRF alone requires no adjustment. For a 10 µs pulse, leave the scope at +5 µs and 1 µs/div across the sweep. `--prf` checks that the pulse fits in the period. The default timebase fits the pulse in up to ten divisions. Both width and timebase arguments use seconds.
+
+Automatic positioning reads the timebase and temporary offset display from the 320 × 240 screenshot. It nudges the offset to reveal it, then checks the result after each move. If the readout is obscured or a move fails, check the scope before retrying. Completed adjustments persist.
 
 ## VS Code Plugin
 
