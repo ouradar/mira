@@ -46,27 +46,42 @@ sudo ip neigh replace 192.168.20.2 lladdr 00:80:2f:45:f5:62 dev <iface> nud perm
 
 ## Sampling Rates
 
-The sampling rate is `master_clock_rate / decimation`, set separately for TX (`tx_decimation`) and RX (`rx_decimation`) in `pref.conf`. trxd accepts any even decimation the FPGA can build with up to 3 half-band filters (one per factor of 2) and a CIC ratio of at most 128: any even number up to 256, multiples of 4 up to 512 and multiples of 8 up to 1024. Odd decimations are rejected, and `rx_decimation` must be a whole multiple of `tx_decimation`. The RX and trigger delays are computed for each decimation, so none needs to be measured. The table lists common choices; all but 256 were checked on the N310. The values are for the default `master_clock_rate = 125e6`; the gate spacing is the range covered by one RX sample, c / (2 × rate).
+The sampling rate is `master_clock_rate / decimation`, set separately for TX (`tx_decimation`) and RX (`rx_decimation`) in `pref.conf`. trxd accepts any even decimation the FPGA can build with up to 3 half-band filters (one per factor of 2) and a CIC ratio of at most 128: any even number up to 256, multiples of 4 up to 512 and multiples of 8 up to 1024. Odd decimations are rejected, and `rx_decimation` must be a whole multiple of `tx_decimation`. The RX and trigger delays are computed for each decimation, so none needs to be measured. The table lists common choices; all but 256 were checked on the N310. The values are for the default `master_clock_rate = 125e6`; the gate spacing is the range covered by one RX sample, c / (2 × rate), and the RX bandwidth is what that rate sends from the N310 to the host on 2 channels (see [Network Bandwidth](#network-bandwidth)).
 
-| Decimation | Rate (MHz) | Gate Spacing (m) |
-|-----------:|-----------:|-----------------:|
-|          2 |       62.5 |             2.40 |
-|          4 |      31.25 |             4.80 |
-|          6 | 20.8333333 |             7.20 |
-|          8 |     15.625 |             9.59 |
-|         10 |       12.5 |            11.99 |
-|         12 | 10.4166667 |            14.39 |
-|         16 |     7.8125 |            19.19 |
-|         20 |       6.25 |            23.98 |
-|         24 |  5.2083333 |            28.78 |
-|         32 |    3.90625 |            38.37 |
-|         40 |      3.125 |            47.97 |
-|         50 |        2.5 |            59.96 |
-|         64 |   1.953125 |            76.75 |
-|         80 |     1.5625 |            95.93 |
-|        100 |       1.25 |           119.92 |
-|        128 |  0.9765625 |           153.49 |
-|        256 | 0.48828125 |           306.99 |
+| Decimation | Rate (MHz) | Gate Spacing (m) | RX Bandwidth (Gb/s) |
+|-----------:|-----------:|-----------------:|--------------------:|
+|          2 |       62.5 |             2.40 |               4.000 |
+|          4 |      31.25 |             4.80 |               2.000 |
+|          6 | 20.8333333 |             7.20 |               1.333 |
+|          8 |     15.625 |             9.59 |               1.000 |
+|         10 |       12.5 |            11.99 |               0.800 |
+|         12 | 10.4166667 |            14.39 |               0.667 |
+|         16 |     7.8125 |            19.19 |               0.500 |
+|         20 |       6.25 |            23.98 |               0.400 |
+|         24 |  5.2083333 |            28.78 |               0.333 |
+|         32 |    3.90625 |            38.37 |               0.250 |
+|         40 |      3.125 |            47.97 |               0.200 |
+|         50 |        2.5 |            59.96 |               0.160 |
+|         64 |   1.953125 |            76.75 |               0.125 |
+|         80 |     1.5625 |            95.93 |               0.100 |
+|        100 |       1.25 |           119.92 |               0.080 |
+|        128 |  0.9765625 |           153.49 |               0.063 |
+|        256 | 0.48828125 |           306.99 |               0.031 |
+
+## Network Bandwidth
+
+The samples travel as 16-bit I + 16-bit Q (sc16, 4 bytes per sample), over the 10 GbE SFP link. The link is full duplex, so RX and TX each have their own 10 Gb/s.
+
+- **RX (N310 → host)** streams continuously, so it depends only on `rx_decimation`: rate × 2 channels × 4 bytes. That is the column in the table above. Packets carry 2000 samples, and the CHDR, UDP, IP and Ethernet headers add about 1%.
+- **TX (host → N310)** carries only the bursts; the radio fills the gaps between them with zeros by itself. Each burst is the pulse plus the padding before it (`tx_pad_samps()`, when a trigger window opens before the RF) plus a 32-sample tail. So TX = PRF × burst samples × 2 channels × 4 bytes, which depends on `prf`, `pulse_width` and `tx_decimation`.
+- **The rest is negligible**: one burst ACK per pulse per channel, flow control, and MPM on the RJ45 port, which carries a sensor read every few seconds.
+
+For example, with `tx_decimation = 2`, `rx_decimation = 4`, `prf = 2000` and a 100 µs pulse:
+
+| Direction | Calculation | Bandwidth |
+|---|---|---:|
+| RX | 31.25 MS/s × 2 channels × 4 B, + metadata | 2.02 Gb/s |
+| TX | 2000/s × (79 + 6250 + 32) samples × 2 channels × 4 B, + metadata | 0.82 Gb/s |
 
 ## Trigger
 

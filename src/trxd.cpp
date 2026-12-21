@@ -1,5 +1,6 @@
 // trxd: the transceiver daemon. main() only gathers the configuration and runs a
-// transceiver; the work is in transceiver.cpp.
+// transceiver; the work is in transceiver.cpp and the files next to it (trigger.cpp,
+// transmitter.cpp, receiver.cpp, monitor.cpp).
 
 #include "common.hpp"
 #include "config.hpp"
@@ -7,11 +8,14 @@
 #include "version.hpp"
 #include <uhd/version.hpp>
 #include <uhd/utils/safe_main.hpp>
+#include <uhd/exception.hpp>
+#include <uhd/utils/log.hpp>
 #include <boost/format.hpp>
 #include <boost/program_options.hpp>
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <functional>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -19,6 +23,60 @@
 
 // following benchmark_rate.cpp, using the same namespace for consistency
 namespace po = boost::program_options;
+
+// UHD 4.11 declares add_logger() in log_add_impl.hpp but does not install that header
+// (its CMakeLists lists only log_add.hpp, which includes it; fixed on master). libuhd
+// exports the function, so declare it here until the header is installed.
+#if __has_include(<uhd/utils/log_add_impl.hpp>)
+#include <uhd/utils/log_add_impl.hpp>
+#else
+namespace uhd {
+namespace log {
+using log_fn_t = std::function<void(const uhd::log::detail::logging_info&)>;
+UHD_API void add_logger(const std::string& key, log_fn_t logger_fn);
+}  // namespace log
+}  // namespace uhd
+#endif
+
+#pragma region LOGGING
+
+// UHD's log messages that carry no information for trxd, dropped by uhd_logger()
+static const char* const muted_uhd_messages[] = {
+    // RFNoC passes property values between connected blocks; a streamer's tick rate has
+    // no value yet when it is connected, so the radio is offered 0, and skips it. Benign.
+    "Attempting to set tick rate to 0",
+};
+
+// Replaces UHD's console logger with one that prints the same lines, minus the muted
+// messages. UHD's logging only filters by level, so it cannot drop one message itself.
+// Messages reach every logger whose level they pass (the global level, UHD_LOG_LEVEL,
+// decides what is made at all); UHD calls the loggers from its own logging thread. The
+// fast-path codes (U, L, S, O) are printed on their own path and are not affected.
+static void install_uhd_logger() {
+    try {
+        uhd::log::set_console_level(uhd::log::off);
+    } catch (const uhd::key_error&) {
+        // No console logger (UHD_LOG_CONSOLE_DISABLE): nothing to replace
+        return;
+    }
+    uhd::log::add_logger("trxd", [](const uhd::log::detail::logging_info& info) {
+        // UHD's console default: info and above
+        if (info.verbosity < uhd::log::info) {
+            return;
+        }
+        for (const char* muted : muted_uhd_messages) {
+            if (info.message.find(muted) != std::string::npos) {
+                return;
+            }
+        }
+        static const char* const names[] = {"TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL"};
+        const int level                  = int(info.verbosity);
+        const char* name                 = (level >= 0 && level < 6) ? names[level] : "LOG";
+        std::cerr << "[" << name << "] [" << info.component << "] " << info.message << std::endl;
+    });
+}
+
+#pragma endregion
 
 #pragma region SIGNALS
 
@@ -90,6 +148,9 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
 
     // Check the decimations and the trigger delay before opening the device
     cfg.validate();
+
+    // Before the first UHD call that logs: opening the device
+    install_uhd_logger();
 
     transceiver trx(cfg);
     trx.setup();

@@ -96,7 +96,7 @@ $(C_PROGS): %: src/%.c $(PLATFORM)
 # trxd is built from several sources. Each compiles to build/<name>.o; -MMD -MP also
 # writes build/<name>.d, which lists the headers the object depends on, so editing a
 # header in include/ recompiles the sources that use it.
-TRXD_OBJS = $(addprefix $(BUILD)/,trxd.o config.o transceiver.o messenger.o)
+TRXD_OBJS = $(addprefix $(BUILD)/,trxd.o config.o transceiver.o trigger.o transmitter.o receiver.o monitor.o messenger.o)
 
 trxd: $(TRXD_OBJS) $(PLATFORM)
 	@echo "\033[38;5;45m$@\033[0m"
