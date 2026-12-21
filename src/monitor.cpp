@@ -40,10 +40,11 @@ void transceiver::monitor() const {
     if (has(mb_names, "ref_locked")) {
         locks.push_back({"mboard ref_locked", [this] { return usrp->get_mboard_sensor("ref_locked"); }});
     }
-    for (size_t ch : {0, 1}) {
-        if (has(usrp->get_tx_sensor_names(ch), "lo_locked")) {
-            locks.push_back({str(boost::format("TX ch %u lo_locked") % ch),
-                             [this, ch] { return usrp->get_tx_sensor("lo_locked", ch); }});
+    for (size_t ch = 0; ch < num_channels; ch++) {
+        const size_t tx = tx_channels[ch];
+        if (has(usrp->get_tx_sensor_names(tx), "lo_locked")) {
+            locks.push_back({str(boost::format("TX ch %u lo_locked") % tx),
+                             [this, tx] { return usrp->get_tx_sensor("lo_locked", tx); }});
         }
         if (has(usrp->get_rx_sensor_names(ch), "lo_locked")) {
             locks.push_back({str(boost::format("RX ch %u lo_locked") % ch),
@@ -58,7 +59,7 @@ void transceiver::monitor() const {
     std::vector<double> tx_gain(num_channels, NAN), rx_gain(num_channels, NAN);
     try {
         for (size_t ch = 0; ch < num_channels; ch++) {
-            tx_gain[ch] = usrp->get_tx_gain(ch);
+            tx_gain[ch] = usrp->get_tx_gain(tx_channels[ch]);
             rx_gain[ch] = usrp->get_rx_gain(ch);
         }
     } catch (const std::exception& e) {
@@ -177,9 +178,9 @@ void transceiver::monitor() const {
             std::string stalled;
             for (size_t ch = 0; ch < tx_ack_count.size(); ch++) {
                 const uint64_t acks = tx_ack_count[ch].load(std::memory_order_relaxed);
-                line += str(boost::format(" ch %u %u (+%u)") % ch % acks % (acks - last_acks[ch]));
+                line += str(boost::format(" ch %u %u (+%u)") % tx_channels[ch] % acks % (acks - last_acks[ch]));
                 if (last_pulses > 0 && acks == last_acks[ch] && pulses > last_pulses) {
-                    stalled += str(boost::format(" %u") % ch);
+                    stalled += str(boost::format(" %u") % tx_channels[ch]);
                 }
                 last_acks[ch] = acks;
             }

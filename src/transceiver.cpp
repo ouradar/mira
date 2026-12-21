@@ -87,26 +87,30 @@ void transceiver::setup() {
     const size_t tx_period = tx_prt_samps();
 
     // TX/RX is the N310's only transmit port; RX2 keeps the receiver off the TX/RX switch.
-    // Each AD9371 shares one LO between channels 0 and 1.
+    // Each AD9371 (one per radio) shares one LO between its two channels: ch 0 and 1 on
+    // radio 0, ch 2 and 3 on radio 1. RX channel ch pairs with TX channel tx = tx_channels[ch],
+    // on radio 1 for ch 1, so that radio's TX LO is tuned and snapped on its own.
     static_assert(std::tuple_size<decltype(cfg.tx_gain)>::value == num_channels &&
                       std::tuple_size<decltype(cfg.rx_gain)>::value == num_channels,
                   "config::tx_gain and rx_gain need one value per channel");
-    for (size_t ch : {0, 1}) {
-        usrp->set_tx_antenna("TX/RX", ch);
+    for (size_t ch = 0; ch < num_channels; ch++) {
+        const size_t tx = tx_channels[ch];
+        usrp->set_tx_antenna("TX/RX", tx);
         usrp->set_rx_antenna("RX2", ch);
 
         // Needed even below 300 MHz: it selects the band (mixing path, RF switches, filter
         // banks). snap_lowband_lo() then only moves the LO frequencies.
-        usrp->set_tx_freq(tune_req, ch);
+        usrp->set_tx_freq(tune_req, tx);
         usrp->set_rx_freq(tune_req, ch);
 
         // Below 300 MHz, set_*_freq() leaves TX and RX up to ~1 Hz off, by different amounts
-        const double tx_actual = snap_lowband_lo(best_freq, ch, true);
+        const double tx_actual = snap_lowband_lo(best_freq, tx, true);
         const double rx_actual = snap_lowband_lo(best_freq, ch, false);
         if (cfg.verbose > 1) {
             std::cout << boost::format(
-                             "[%s] ch %u LOs: TX rfic %.6f - lowband %.6f Hz, RX rfic %.6f - lowband %.6f Hz") %
-                             NOW() % ch % usrp->get_tx_lo_freq("rfic", ch) % usrp->get_tx_lo_freq("lowband", ch) %
+                             "[%s] TX ch %u LOs: rfic %.6f - lowband %.6f Hz, RX ch %u LOs: rfic %.6f - lowband %.6f "
+                             "Hz") %
+                             NOW() % tx % usrp->get_tx_lo_freq("rfic", tx) % usrp->get_tx_lo_freq("lowband", tx) % ch %
                              usrp->get_rx_lo_freq("rfic", ch) % usrp->get_rx_lo_freq("lowband", ch)
                       << std::endl;
         }
@@ -120,11 +124,11 @@ void transceiver::setup() {
         // looked like a phase step of 5.4e-8 deg/pulse at 1600 Hz. The synthesizers themselves
         // land exactly (whole steps of each, see snap_lowband_lo()); only the double rounds.
         // Within two ulps of the largest LO, report the tune as exact.
-        const double rfic       = usrp->get_tx_lo_freq("rfic", ch);
+        const double rfic       = usrp->get_tx_lo_freq("rfic", tx);
         const double resolution = 2.0 * (std::nextafter(rfic, 2.0 * rfic) - rfic);
         const double error      = tx_actual - best_freq;
         if (std::abs(error) <= resolution) {
-            std::cout << boost::format("[%s] TX ch %u actual %.6f Hz, exact, phase step 0 deg/pulse") % NOW() % ch %
+            std::cout << boost::format("[%s] TX ch %u actual %.6f Hz, exact, phase step 0 deg/pulse") % NOW() % tx %
                              best_freq
                       << std::endl;
         } else {
@@ -133,7 +137,7 @@ void transceiver::setup() {
             std::cout << boost::format(
                              "[%s] TX ch %u actual %.6f Hz (%+.3g Hz off), phase step %.3g deg/pulse (%.3g "
                              "deg/s)") %
-                             NOW() % ch % tx_actual % error % step_deg % (step_deg * cfg.prf)
+                             NOW() % tx % tx_actual % error % step_deg % (step_deg * cfg.prf)
                       << std::endl;
         }
 
@@ -141,8 +145,8 @@ void transceiver::setup() {
         // Tolerance: each value is the difference of two ~2 GHz doubles.
         if (std::abs(rx_actual - tx_actual) > 1e-3) {
             std::cerr << boost::format(
-                             "[%s] WARNING: ch %u RX %.6f Hz != TX %.6f Hz, echo phase drifts %.3g deg/pulse") %
-                             NOW() % ch % rx_actual % tx_actual %
+                             "[%s] WARNING: RX ch %u %.6f Hz != TX ch %u %.6f Hz, echo phase drifts %.3g deg/pulse") %
+                             NOW() % ch % rx_actual % tx % tx_actual %
                              (360.0 * (rx_actual - tx_actual) * double(tx_period) / rate)
                       << std::endl;
         }
@@ -158,19 +162,19 @@ void transceiver::setup() {
         //   "default_rf_filter_bypass_always_on"  amp always bypassed
         //   "manual"                              set "rfic", "dsa" and "amp" (0 or 10 dB)
         //                                         one by one with set_tx_gain(g, name, ch)
-        // The driver uses channel 0's profile for the whole radio, and only at the next gain
-        // or frequency change, so set it on both channels before set_tx_gain().
-        usrp->set_tx_gain_profile("default_rf_filter_bypass_always_off", ch);
-        usrp->set_tx_gain(cfg.tx_gain[ch], ch);
+        // The driver uses the radio's first channel's profile (ch 0 or 2) for the whole radio,
+        // and only at the next gain or frequency change, so set it before set_tx_gain().
+        usrp->set_tx_gain_profile("default_rf_filter_bypass_always_off", tx);
+        usrp->set_tx_gain(cfg.tx_gain[ch], tx);
 
         // Fixed RX gain: the N310 driver never enables the AD9371's AGC (set_rx_agc() throws)
         usrp->set_rx_gain(cfg.rx_gain[ch], ch);
 
         // Read back the gain profile and verify
-        if (usrp->get_tx_gain_profile(ch) != "default_rf_filter_bypass_always_off") {
+        if (usrp->get_tx_gain_profile(tx) != "default_rf_filter_bypass_always_off") {
             std::cerr << boost::format(
                              "[%s] WARNING: TX ch %u gain profile is %s, not default_rf_filter_bypass_always_off") %
-                             NOW() % ch % usrp->get_tx_gain_profile(ch)
+                             NOW() % tx % usrp->get_tx_gain_profile(tx)
                       << std::endl;
         }
 
@@ -180,9 +184,9 @@ void transceiver::setup() {
                              (usrp->get_rx_freq(ch) / 1e6) % usrp->get_rx_gain(ch) %
                              usrp->get_rx_gain_range(ch).start() % usrp->get_rx_gain_range(ch).stop()
                       << std::endl;
-            std::cout << boost::format("[%s] TX ch %u: %.6f MHz, G = %.1f dB (range %.1f to %.1f dB)") % NOW() % ch %
-                             (usrp->get_tx_freq(ch) / 1e6) % usrp->get_tx_gain(ch) %
-                             usrp->get_tx_gain_range(ch).start() % usrp->get_tx_gain_range(ch).stop()
+            std::cout << boost::format("[%s] TX ch %u: %.6f MHz, G = %.1f dB (range %.1f to %.1f dB)") % NOW() % tx %
+                             (usrp->get_tx_freq(tx) / 1e6) % usrp->get_tx_gain(tx) %
+                             usrp->get_tx_gain_range(tx).start() % usrp->get_tx_gain_range(tx).stop()
                       << std::endl;
         }
     }

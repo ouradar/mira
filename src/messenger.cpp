@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_active, size_t first_channel,
-                 std::atomic<uint64_t>* ack_counts) {
+size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_active,
+                 const std::vector<size_t>& device_channels, std::atomic<uint64_t>* ack_counts) {
     // Counted per channel (amd.channel is the streamer channel index), so a channel
     // that is not transmitting shows up as missing ACKs.
     const size_t num_channels = tx_stream->get_num_channels();
@@ -17,6 +17,8 @@ size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_activ
     std::vector<size_t> seq_error_count(num_channels, 0);
     std::vector<size_t> late_count(num_channels, 0);
     size_t other_count = 0;
+    // The device channel of streamer channel i, for the logs
+    const auto device = [&](size_t i) { return i < device_channels.size() ? device_channels[i] : i; };
 
     uhd::async_metadata_t amd;
     while (want_active) {
@@ -51,8 +53,7 @@ size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_activ
                     const std::string when =
                         amd.has_time_spec ? str(boost::format(" at device time %.6f s") % amd.time_spec.get_real_secs())
                                           : std::string();
-                    std::cerr << boost::format("[%s] TX sequence error on ch %u (%s)%s") % NOW() %
-                                     (first_channel + amd.channel) %
+                    std::cerr << boost::format("[%s] TX sequence error on ch %u (%s)%s") % NOW() % device(amd.channel) %
                                      (amd.event_code == uhd::async_metadata_t::EVENT_CODE_SEQ_ERROR_IN_BURST
                                           ? "in burst"
                                           : "between bursts") %
@@ -65,7 +66,7 @@ size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_activ
                 late_count[ch]++;
                 if (late_count[ch] <= 5) {
                     std::cerr << boost::format("[%s] TX late on ch %u at device time %.6f s") % NOW() %
-                                     (first_channel + amd.channel) % amd.time_spec.get_real_secs()
+                                     device(amd.channel) % amd.time_spec.get_real_secs()
                               << std::endl;
                 }
                 break;
@@ -78,8 +79,7 @@ size_t messenger(uhd::tx_streamer::sptr tx_stream, std::atomic<bool>& want_activ
     for (size_t ch = 0; ch < num_channels; ch++) {
         // Report the count of each type of event for each channel
         std::cout << boost::format("[%s] TX ch %u: burst ACKs = %u, underflow = %u, seq_error = %u, late = %u") %
-                         NOW() % (first_channel + ch) % ack_count[ch] % underflow_count[ch] % seq_error_count[ch] %
-                         late_count[ch]
+                         NOW() % device(ch) % ack_count[ch] % underflow_count[ch] % seq_error_count[ch] % late_count[ch]
                   << std::endl;
     }
     if (other_count) {

@@ -50,7 +50,7 @@ void transceiver::transmitter() const {
     uhd::set_thread_priority_safe(1.0F, true);
 
     uhd::stream_args_t tx_stream_args("fc32", "sc16");
-    tx_stream_args.channels          = {0, 1};
+    tx_stream_args.channels          = {tx_channels.begin(), tx_channels.end()};
     tx_stream_args.args              = uhd::device_addr_t(cfg.device_args());
     uhd::tx_streamer::sptr tx_stream = usrp->get_tx_stream(tx_stream_args);
     if (tx_stream->get_num_channels() != num_channels) {
@@ -99,12 +99,14 @@ void transceiver::transmitter() const {
     }
 
     std::atomic<bool> message_active(true);
-    size_t pulse_acks = 0;  // the fewest ACKs on ch 0 and 1, set when the thread ends
+    size_t pulse_acks = 0;  // the fewest ACKs on any TX channel, set when the thread ends
     tx_pulse_count.store(0, std::memory_order_relaxed);
     for (auto& acks : tx_ack_count) {
         acks.store(0, std::memory_order_relaxed);
     }
-    std::thread pulse_message_thread([&]() { pulse_acks = messenger(tx_stream, message_active, 0, &tx_ack_count[0]); });
+    std::thread pulse_message_thread([&]() {
+        pulse_acks = messenger(tx_stream, message_active, {tx_channels.begin(), tx_channels.end()}, &tx_ack_count[0]);
+    });
     uhd::set_thread_name(&pulse_message_thread, "pulse_messenger");
 
     // send() returns once the samples are buffered, not sent. Stay about max_lead ahead of
@@ -228,9 +230,9 @@ void transceiver::transmitter() const {
     const size_t sent = cfg.tx_enable ? k : 0;
     if (pulse_acks + size_t(lead) < sent) {
         std::cerr << boost::format(
-                         "[%s] TX ch 0/1: %u of %u burst ACKs missing, so underflow and late counts may be "
+                         "[%s] TX ch %u/%u: %u of %u burst ACKs missing, so underflow and late counts may be "
                          "incomplete (see the TX pulses lines for when the ACKs stopped)") %
-                         NOW() % (sent - pulse_acks) % sent
+                         NOW() % tx_channels[0] % tx_channels[1] % (sent - pulse_acks) % sent
                   << std::endl;
     }
 }

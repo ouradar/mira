@@ -89,6 +89,10 @@ showinfo:
 	EXAMPLES = \033[38;5;45m$(EXAMPLES)\033[0m\n\
 	"
 
+count:
+	@echo "\033[38;5;45mCounting lines of code...\033[0m"
+	@count.sh -v --exclude-dir hardware,examples,vscode-mira,util
+
 $(C_PROGS): %: src/%.c $(PLATFORM)
 	@echo "\033[38;5;45m$@\033[0m"
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
