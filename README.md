@@ -26,7 +26,7 @@ The `trxd` (transceiver daemon) does four jobs at the same time:
 
 ```mermaid
 flowchart LR
-    PC["Host<br>(trxd)"] -->|"waveforms"| N310[USRP-N310]
+    PC["Host<br>(trxd)"] -->|"waveforms"| N310[USRP N310]
     N310 -.->|"pulses"| PC
     N310 -->|TX| ANT[SSPA-Antenna]
     ANT --> TGT[Targets]
