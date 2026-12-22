@@ -27,10 +27,10 @@ flowchart LR
     PC["Host<br>(trxd)"] -->|"waveforms"| N310[USRP<br>N310]
     N310 -.->|"pulses"| PC
     N310 -->|TX| ANT[SSPA<br>Antenna]
-    ANT --> |TX| TGT[Targets]
+    ANT --> |TX| TGT[Targets,<br>rain, birds, ...]
     TGT -.->|RX| ANT
     ANT -.->|RX| N310
-    N310 -->|Trigger| AMP["control,<br>switches, ..."]
+    N310 -->|TRIG| AMP["control,<br>switches, ..."]
 ```
 
 **Keeping time.** Everything depends on timing. An error of one millionth of a second in where a slice starts moves every echo by 150 meters. So the program never relies on the computer's clock for each pulse. All timing comes from a single clock inside the USRP-N310: every pulse, every received slice and every trigger is counted in ticks of that one clock, from a common starting moment. The program also accounts for the small, known delays that the radio's internal filters add, so that the start of each slice lines up with the moment the pulse actually left the antenna port.
