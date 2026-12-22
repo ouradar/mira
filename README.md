@@ -9,8 +9,6 @@ This is a work in progress; see [ROADMAP.md](ROADMAP.md) for what comes next.
 
 This middleware functions like a digital transceiver daemon. It interacts with RadarKit and the USRP-N310 through UHD 4.11 to fascilate functions of a digital transceiver.
 
-Update 2026/12/19: It can transmit, receive, and generate up to 4 independent trigger windows that line up with TX & RX, each with its own delay, width and front-panel pins (see [Trigger](#trigger)).
-
 ## Theory of Operations
 
 A radar works like shouting into a canyon and listening for the echo. It sends out a short burst of radio energy--a _pulse_, then listens. Anything the pulse hits, such as rain, an airplane or a building, reflects a little of it back. The longer the echo takes to return, the farther away the object is; the stronger the echo, the bigger or more reflective the object. Repeating this many times per second builds up a picture of the surroundings.
@@ -21,15 +19,15 @@ The `trxd` (transceiver daemon) does four jobs at the same time:
 
 - **Transmit.** It builds the pulse as a list of tones (_waveform_) and hands it to the USRP-N310, with an exact time at which to send it. Pulses go out at a steady rhythm, for example 2,000 times per second.
 - **Receive.** The USRP-N310 always listens and streams what it hears back to the computer. The program cuts this stream into one slice per pulse, so each slice starts right when its pulse left. Position within a slice then means distance: the first samples are the nearest ranges, the last ones the farthest.
-- **Trigger.** Other equipment around the radar, such as a power amplifier or a switch that protects the receiver, has to switch on and off in lockstep with each pulse. The USRP-N310 has a few output pins, and the program sets them to switch at chosen moments around every pulse, like a conductor cueing the orchestra.
+- **Trigger.** Other equipment around the radar, such as a solid-state power amplifier (SSPA) or a switch that protects the receiver, has to switch on and off in lockstep with each pulse. The USRP-N310 has a few output pins, and the program sets them to switch at chosen moments around every pulse, like a conductor cueing the orchestra.
 - **Monitor.** It keeps an eye on the system: counts of pulses sent and received, any hiccups (e.g., data that arrived too late), and the transmit power. It also saves a snapshot of recent echoes to a file that can be viewed with `util/dataview.py` or the [VS Code Plugin](#vs-code-plugin).
 
 ```mermaid
 flowchart LR
     PC["Host<br>(trxd)"] -->|"waveforms"| N310[USRP<br>N310]
     N310 -.->|"pulses"| PC
-    N310 -->|TX| ANT[SSPA-Antenna]
-    ANT --> TGT[Targets]
+    N310 -->|TX| ANT[SSPA<br>Antenna]
+    ANT --> |signals| TGT[Targets]
     TGT -.->|echoes| ANT
     ANT -.->|RX| N310
     N310 -->|Trigger| AMP["control,<br>switches, ..."]
