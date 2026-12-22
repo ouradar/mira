@@ -11,6 +11,38 @@ This middleware functions like a digital transceiver daemon. It interacts with R
 
 Update 2026/12/19: It can transmit, receive, and generate up to 4 independent trigger windows that line up with TX & RX, each with its own delay, width and front-panel pins (see [Trigger](#trigger)).
 
+## Theory of Operations
+
+A radar works like shouting into a canyon and listening for the echo. It sends out a short burst of radio energy--a _pulse_, then listens. Anything the pulse hits, such as rain, an airplane or a building, reflects a little of it back. The longer the echo takes to return, the farther away the object is; the stronger the echo, the bigger or more reflective the object. Repeating this many times per second builds up a picture of the surroundings.
+
+MIRA is the software that runs this shout-and-listen cycle. It runs on a computer connected to a USRP-N310, a small radio box that can both transmit and receive. Together they act as the radar's _transceiver_ (transmitter + receiver). The computer decides what to send and when; the radio box turns those numbers into real radio waves, and turns the echoes back into numbers.
+
+The `trxd` (transceiver daemon) does four jobs at the same time:
+
+- **Transmit.** It builds the pulse as a list of tones (_waveform_) and hands it to the USRP-N310, with an exact time at which to send it. Pulses go out at a steady rhythm, for example 2,000 times per second.
+- **Receive.** The USRP-N310 always listens and streams what it hears back to the computer. The program cuts this stream into one slice per pulse, so each slice starts right when its pulse left. Position within a slice then means distance: the first samples are the nearest ranges, the last ones the farthest.
+- **Trigger.** Other equipment around the radar, such as a power amplifier or a switch that protects the receiver, has to switch on and off in lockstep with each pulse. The USRP-N310 has a few output pins, and the program sets them to switch at chosen moments around every pulse, like a conductor cueing the orchestra.
+- **Monitor.** It keeps an eye on the system: counts of pulses sent and received, any hiccups (e.g., data that arrived too late), and the transmit power. It also saves a snapshot of recent echoes to a file that can be viewed with `util/dataview.py` or the [VS Code Plugin](#vs-code-plugin).
+
+```mermaid
+flowchart LR
+    PC["Host<br>(trxd)"] -->|"pulses (numbers)"| N310[USRP-N310]
+    N310 -.->|"echoes (numbers)"| PC
+    N310 -->|radio waves| ANT[antenna]
+    ANT --> TGT[targets]
+    TGT -.->|echoes| ANT
+    ANT -.->|echoes| N310
+    N310 -->|trigger pins| AMP["amplifier,<br>switches, ..."]
+```
+
+**Keeping time.** Everything depends on timing. An error of one millionth of a second in where a slice starts moves every echo by 150 meters. So the program never relies on the computer's clock for each pulse. All timing comes from a single clock inside the USRP-N310: every pulse, every received slice and every trigger is counted in ticks of that one clock, from a common starting moment. The program also accounts for the small, known delays that the radio's internal filters add, so that the start of each slice lines up with the moment the pulse actually left the antenna port.
+
+**Staying ahead.** The computer prepares pulses about 50 milliseconds before they are due, so the USRP-N310 always has the next ones queued and never waits. It paces itself by what has been received: it only gets further ahead once the matching echoes have come back. If anything slows down, transmit and receive stay in step instead of drifting apart.
+
+**Settings.** The radar's settings (frequency, how often to pulse, how long each pulse is, how far to listen, trigger timings, ...) are read from `pref.conf` when the program starts. Settings are never changed while it runs: changing one means stopping, applying it, and starting again, so that every pulse in a run follows the same rules.
+
+**What comes next.** For now, the received echoes are stored and can be viewed. The next step is to hand each pulse's echoes to [RadarKit](https://github.com/ouradar/radarkit), which does the signal processing that turns them into weather or target information.
+
 ## Transceiver Daemon
 
 This is the main program of a digital transceiver. It has a transmitter, receiver, trigger, and monitor.
@@ -21,6 +53,7 @@ trxd
 trxd --duration 10
 
 trxd --duration 10 --prf 2000  # override the preference file for this run (Hz)
+trxd --waveform rect           # override the transmit waveform (lfm or rect)
 
 trxd --version --duration 10
 ```

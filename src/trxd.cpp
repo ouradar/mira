@@ -100,7 +100,7 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
     double duration       = 42.0;
     std::string pref_file = "pref.conf";
 
-    // setup the program options. verbose, args and prf have no default_value(): an option
+    // setup the program options. verbose, args, prf and waveform have no default_value(): an option
     // that is not on the command line then leaves its member alone in po::notify(), so
     // the value from pref.conf stays.
     // clang-format off
@@ -112,6 +112,7 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
         ("pref", po::value<std::string>(&pref_file)->default_value(pref_file), "Preference file.")
         ("args", po::value<std::string>(&cfg.args), "Extra USRP device args, after the ones from the preference file (a key given here wins), e.g. addr=192.168.10.2.")
         ("prf", po::value<double>(&cfg.prf), "Pulse repetition frequency in Hz. Overrides the preference file.")
+        ("waveform", po::value<std::string>(&cfg.waveform), "Transmit waveform (lfm or rect). Overrides the preference file.")
         ("duration", po::value<double>(&duration)->default_value(duration), "Duration of the test in seconds.")
         ("no-tx", "Do not transmit: run RX only (no trigger either).")
     ;
