@@ -27,8 +27,8 @@ flowchart LR
     PC["Host<br>(trxd)"] -->|"waveforms"| N310[USRP<br>N310]
     N310 -.->|"pulses"| PC
     N310 -->|TX| ANT[SSPA<br>Antenna]
-    ANT --> |signals| TGT[Targets]
-    TGT -.->|echoes| ANT
+    ANT --> |TX| TGT[Targets]
+    TGT -.->|RX| ANT
     ANT -.->|RX| N310
     N310 -->|Trigger| AMP["control,<br>switches, ..."]
 ```
