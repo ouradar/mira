@@ -42,13 +42,14 @@ void transceiver::monitor() const {
     }
     for (size_t ch = 0; ch < num_channels; ch++) {
         const size_t tx = tx_channels[ch];
+        const size_t rx = rx_channels[ch];
         if (has(usrp->get_tx_sensor_names(tx), "lo_locked")) {
             locks.push_back({str(boost::format("TX ch %u lo_locked") % tx),
                              [this, tx] { return usrp->get_tx_sensor("lo_locked", tx); }});
         }
-        if (has(usrp->get_rx_sensor_names(ch), "lo_locked")) {
-            locks.push_back({str(boost::format("RX ch %u lo_locked") % ch),
-                             [this, ch] { return usrp->get_rx_sensor("lo_locked", ch); }});
+        if (has(usrp->get_rx_sensor_names(rx), "lo_locked")) {
+            locks.push_back({str(boost::format("RX ch %u lo_locked") % rx),
+                             [this, rx] { return usrp->get_rx_sensor("lo_locked", rx); }});
         }
     }
     if (cfg.verbose) {
@@ -60,7 +61,7 @@ void transceiver::monitor() const {
     try {
         for (size_t ch = 0; ch < num_channels; ch++) {
             tx_gain[ch] = usrp->get_tx_gain(tx_channels[ch]);
-            rx_gain[ch] = usrp->get_rx_gain(ch);
+            rx_gain[ch] = usrp->get_rx_gain(rx_channels[ch]);
         }
     } catch (const std::exception& e) {
         std::cerr << boost::format("[%s] WARNING: gain read failed, the capture header will have NaN: %s") % NOW() %

@@ -125,7 +125,7 @@ How the timing works:
 - Every window must close before the next pulse.
 - The shaper counts overlaps (a window still open when the next burst starts), and trxd warns about them.
 
-The trigger uses only radio 0. TX channels 2 and 3 stay free.
+The trigger uses only radio 0 (TX channel 0's bursts and the FP0A pins). TX channel 2, the second channel, is on radio 1 and does not drive the trigger.
 
 ## Utilities
 

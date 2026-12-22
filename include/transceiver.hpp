@@ -110,14 +110,23 @@ class transceiver {
     static constexpr size_t num_pulses   = 16;
     static constexpr size_t num_channels = 2;
 
-    // Device channels of the TX streamer, one per RX channel: TX tx_channels[i] goes with RX
-    // channel i (config::tx_gain[i], tx_ack_count[i]). Ch 0 and 2 sit on different radios
-    // (radio 0 has ch 0 and 1, radio 1 has ch 2 and 3), and each radio has its own TX event
-    // path (see messenger.hpp), so each channel gets the whole ~8000 events/s and the burst
-    // ACKs keep up to about twice the PRF of ch 0 and 1. The trigger shaper follows ch 0, so
-    // tx_channels[0] must stay 0. Each radio has its own AD9371 and LOs, so the phase between
-    // the two TX channels is no longer fixed from one tune to the next.
+    // Device channels of pair i (TX tx_channels[i] with RX rx_channels[i]; config::tx_gain[i],
+    // rx_gain[i], tx_ack_count[i], ring and capture row i). Radio 0 has ch 0 and 1 (RF0, RF1),
+    // radio 1 has ch 2 and 3 (RF2, RF3), each on its own daughterboard and AD9371.
+    //
+    // TX: each radio has its own TX event path (see messenger.hpp), so one channel per radio
+    // gets the whole ~8000 events/s and the burst ACKs keep up to about twice the PRF of ch 0
+    // and 1. The trigger shaper follows ch 0, so tx_channels[0] must stay 0.
+    //
+    // RX: one channel per radio too, so each pair sits whole on one daughterboard. The other
+    // pair's transmitter and receiver are then on another board and chip, not next to this
+    // pair's receiver inside one AD9371, which improves the isolation between the pairs, and
+    // both pairs have the same leakage path (TX/RX to RX2 on the same board).
+    //
+    // Each radio has its own LOs, so the phase between the two channels changes at every
+    // tune, on TX and on RX; within a run it stays fixed.
     static constexpr std::array<size_t, num_channels> tx_channels = {0, 2};
+    static constexpr std::array<size_t, num_channels> rx_channels = {0, 2};
 
     // The FPGA's trigger shaper (see setup_trigger()), in radio 0's register space. Settings
     // register n is at host address 0x80000 + 8 n (UHD's ctrlport_to_settings_bus), readback

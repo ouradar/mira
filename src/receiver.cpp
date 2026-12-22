@@ -25,7 +25,8 @@ void transceiver::receiver() const {
     uhd::set_thread_priority_safe(1.0F, true);
 
     uhd::stream_args_t rx_stream_args("fc32", "sc16");
-    rx_stream_args.channels          = {0, 1};
+    // One device channel per pair, in pair order: recv() fills buffs[i] from rx_channels[i]
+    rx_stream_args.channels          = {rx_channels.begin(), rx_channels.end()};
     rx_stream_args.args              = uhd::device_addr_t(cfg.device_args());
     uhd::rx_streamer::sptr rx_stream = usrp->get_rx_stream(rx_stream_args);
     if (rx_stream->get_num_channels() != num_channels) {
@@ -210,11 +211,12 @@ bool transceiver::tx_power_dbfs(std::vector<double>& dbfs, uint64_t& pulse) cons
         dbfs.assign(num_channels, 0.0);
         for (size_t c = 0; c < num_channels; c++) {
             const std::complex<float>* row = slot + c * rx_period;
+            const size_t trim              = width / 10;
             double sum                     = 0.0;
-            for (size_t i = 0; i < width; i++) {
+            for (size_t i = trim; i < width - trim; i++) {
                 sum += std::norm(row[i]);  // |x|^2
             }
-            dbfs[c] = 10.0 * std::log10(sum / double(width));
+            dbfs[c] = 10.0 * std::log10(sum / double(width - 2 * trim));
         }
 
         // Keep the sample reads above from moving below the second count read
