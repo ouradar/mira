@@ -5,7 +5,7 @@
 
 _Middleware Interface for RadarKit Applications_
 
-This is a work in progress.
+This is a work in progress; see [ROADMAP.md](ROADMAP.md) for what comes next.
 
 This middleware functions like a digital transceiver daemon. It interacts with RadarKit and the USRP-N310 through UHD 4.11 to fascilate functions of a digital transceiver.
 
@@ -26,13 +26,13 @@ The `trxd` (transceiver daemon) does four jobs at the same time:
 
 ```mermaid
 flowchart LR
-    PC["Host<br>(trxd)"] -->|"pulses (numbers)"| N310[USRP-N310]
-    N310 -.->|"echoes (numbers)"| PC
-    N310 -->|radio waves| ANT[antenna]
-    ANT --> TGT[targets]
+    PC["Host<br>(trxd)"] -->|"waveforms"| N310[USRP-N310]
+    N310 -.->|"pulses"| PC
+    N310 -->|TX| ANT[SSPA-Antenna]
+    ANT --> TGT[Targets]
     TGT -.->|echoes| ANT
-    ANT -.->|echoes| N310
-    N310 -->|trigger pins| AMP["amplifier,<br>switches, ..."]
+    ANT -.->|RX| N310
+    N310 -->|Trigger| AMP["control,<br>switches, ..."]
 ```
 
 **Keeping time.** Everything depends on timing. An error of one millionth of a second in where a slice starts moves every echo by 150 meters. So the program never relies on the computer's clock for each pulse. All timing comes from a single clock inside the USRP-N310: every pulse, every received slice and every trigger is counted in ticks of that one clock, from a common starting moment. The program also accounts for the small, known delays that the radio's internal filters add, so that the start of each slice lines up with the moment the pulse actually left the antenna port.
