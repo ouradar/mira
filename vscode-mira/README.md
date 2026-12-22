@@ -23,7 +23,7 @@ No build step and no dependencies: plain JavaScript, checked with `// @ts-check`
 
 ## Format
 
-Little-endian, written by `write_capture()` in `src/transceiver.cpp`:
+Little-endian, written by `write_capture()` in `src/monitor.cpp`:
 
 ```
 char magic[4] = "MIRA", uint32 version (1)

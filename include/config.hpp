@@ -51,12 +51,14 @@ class config {
     // rx_delay() = rx_offset + duc_delay(tx_decimation) + ddc_delay(rx_decimation), so that
     // range gate 0 is where the leakage reaches 50%. It is what the DUC and DDC do not
     // explain: the TX path after the radio (JESD204B, AD9371, analog chain), the leakage, and
-    // the RX path before the radio. Measured on 2026-12-17 in the RX capture (rx_offset = 0,
-    // both decimations at N, rect pulse, the RX DC offset removed): 1.630 us at N = 2 and
-    // 1.628 us at N = 8. At N = 64 and 128 the leakage rises within one gate, so the 50%
-    // point is only good to ~0.3 sample there (1.77 and 1.75 us). The 16 delays measured on
-    // 2026-12-16 fit within 0.2 RX samples. It may change with master_clock_rate.
-    double rx_offset = 1.629e-6;
+    // the RX path before the radio. Measured on 2026-12-21 with util/calibrate.py
+    // (rx_offset = 0, rect pulse, the RX DC offset removed), UHD 4.11 and the HG trigger-shaper
+    // FPGA image, 125 MHz clock: 1.7296 and 1.7299 us on ch 0 and 1 at TX 2 / RX 10; TX/RX 2/4,
+    // 8/8 and 2/32 land within 8, 12 and 26 ns of it. On UHD 4.9 and its FPGA image it was
+    // 1.629 us (2026-12-17, both decimations at N; the 16 delays measured on 2026-12-16 fit
+    // within 0.2 RX samples): the 4.11 image adds ~100 ns on the RX side. It changes with
+    // master_clock_rate (the AD9371 profile): 1.754 us at 122.88 MHz, 1.411 us at 153.6 MHz.
+    double rx_offset = 1.73e-6;
 
     // Trigger offset: the fixed part of trig_delay(), in seconds:
     // trig_delay() = duc_delay(tx_decimation) + trig_offset, the time from a burst's first
@@ -68,10 +70,11 @@ class config {
     // edge starts, at N = 2 and at N = 8 alike (within 5 ns), which also confirms duc_delay().
     // The trigger shaper starts counting on the same ATR edge (tx_running), on ch 0, so the
     // value should carry over: duc_delay(64) + 0.56 us = 10.72 us, the ~10.7 us lead of the
-    // ch 0 ATR over the RF seen before. To be checked on the scope. The edge is slow on the
+    // ch 0 ATR over the RF seen before. Checked with the shaper on 2026-12-21 (TX decimation 2,
+    // scope at 1 us/div): the RF starts within ~40 ns of the pin's edge. The edge is slow on the
     // present load: it crosses 0.8 V 40 ns and 1.6 V 150 ns after it starts, so a receiver
-    // with a 1.6 V threshold sees it ~150 ns late. It may change with master_clock_rate (the
-    // AD9371 profile).
+    // with a 1.6 V threshold sees it ~150 ns late. It changes with master_clock_rate (the
+    // AD9371 profile): 0.42 us at 153.6 MHz, 0.56 us at 122.88 MHz too.
     double trig_offset = 0.56e-6;
 
     // The trigger windows A to D (index 0 to 3), made by the FPGA's trigger shaper (see

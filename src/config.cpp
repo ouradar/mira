@@ -316,6 +316,10 @@ double config::ddc_delay(int decimation) const {
 }
 
 void config::validate() const {
+    if (!std::isfinite(prf) || prf <= 0.0) {
+        throw std::invalid_argument("prf must be a finite, positive frequency in Hz");
+    }
+
     // A decimation must be even and its CIC ratio at most max_cic_ratio. UHD warns about an
     // odd one (the CIC alone, no half-band, so more droop and aliasing) and runs it anyway,
     // but duc_delay() and ddc_delay() were never checked without a half-band. Too large a
