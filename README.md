@@ -56,6 +56,8 @@ trxd --waveform rect           # override the transmit waveform (lfm or rect)
 trxd --version --duration 10
 ```
 
+If a file given with `--pref` cannot be opened, `trxd` stops with an error. Without `--pref`, a missing `pref.conf` means the built-in defaults. If the transmitter, receiver or monitor fails during a run, `trxd` stops the others and exits with an error (a non-zero status and no `Done!`). Warnings are printed at every `verbose` level.
+
 ## Host Network Setup
 
 The samples go over the N310's SFP port (`addr` in `pref.conf`, 192.168.20.2), connected to the host's `en0` with an MTU of 9000.

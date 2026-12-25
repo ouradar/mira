@@ -144,7 +144,8 @@ class config {
     double rx_delay() const { return rx_offset + duc_delay(tx_decimation) + ddc_delay(rx_decimation); }
     double trig_delay() const { return duc_delay(tx_decimation) + trig_offset; }
 
-    // Checks that rx_decimation and tx_decimation are decimations the FPGA can build (see
+    // Checks that the pulse fits in the PRT and the waveform is a known one, that
+    // rx_decimation and tx_decimation are decimations the FPGA can build (see
     // rx_decimation above), that rx_decimation is a whole multiple of tx_decimation, that
     // trig_delay() is not negative, and that the trigger windows have valid widths and pins
     // (the checks that need the sample rates, and so the pulse in whole samples, are in

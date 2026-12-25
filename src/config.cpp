@@ -316,6 +316,16 @@ void config::validate() const {
     if (!std::isfinite(prf) || prf <= 0.0) {
         throw std::invalid_argument("prf must be a finite, positive frequency in Hz");
     }
+    // transceiver::setup() checks the whole burst (padding, pulse, tail) in TX samples; this
+    // catches a pulse that cannot fit before the device is opened.
+    if (!std::isfinite(pulsewidth) || pulsewidth <= 0.0 || pulsewidth * prf >= 1.0) {
+        throw std::invalid_argument(
+            str(boost::format("pulsewidth = %g s must be above 0 and shorter than the PRT, %g s at prf = %g Hz") %
+                pulsewidth % (1.0 / prf) % prf));
+    }
+    if (waveform != "lfm" && waveform != "rect") {
+        throw std::invalid_argument(str(boost::format("waveform = %s: use lfm or rect") % waveform));
+    }
 
     // A decimation must be even and its CIC ratio at most max_cic_ratio. UHD warns about an
     // odd one (the CIC alone, no half-band, so more droop and aliasing) and runs it anyway,

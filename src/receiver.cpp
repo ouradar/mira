@@ -91,9 +91,10 @@ void transceiver::receiver() const {
         size_t n = 0;
         try {
             n = rx_stream->recv(buffs, num_samps, md, timeout);
-        } catch (const uhd::io_error& e) {
-            std::cerr << "[" << NOW() << "] Caught an IO exception. " << std::endl;
-            std::cerr << e.what() << std::endl;
+        } catch (const std::exception& e) {
+            // The stream is gone. Stop every worker: TX paces itself on this one and would wait
+            // forever. Leave the loop normally, to stop the stream and print the counts below.
+            fail("receiver", e.what());
             break;
         }
         timeout = 0.1;

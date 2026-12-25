@@ -140,6 +140,13 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
     // notify() below.
     pref_file = vm["pref"].as<std::string>();
     if (!cfg.read(pref_file)) {
+        // A file named on the command line must exist: a mistyped name would otherwise transmit
+        // with the defaults. Only the implicit pref.conf may be missing.
+        if (!vm["pref"].defaulted()) {
+            std::cerr << boost::format("[%s] ERROR: cannot open the preference file %s") % NOW() % pref_file
+                      << std::endl;
+            return EXIT_FAILURE;
+        }
         std::cout << boost::format("[%s] No preference file %s, using the defaults") % NOW() % pref_file << std::endl;
     }
 
@@ -148,7 +155,7 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
         cfg.tx_enable = false;
     }
 
-    // Check the decimations and the trigger delay before opening the device
+    // Check the configuration before opening the device
     cfg.validate();
 
     // Before the first UHD call that logs: opening the device
@@ -164,9 +171,9 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
     std::signal(SIGTERM, sig_handler);
     std::cout << boost::format("[%s] Running for %.1f s, press Ctrl-C to stop early") % NOW() % duration << std::endl;
 
-    // Wait in short steps so that a signal takes effect quickly
+    // Wait in short steps so that a signal, or a worker that failed, takes effect quickly
     const auto t_end = std::chrono::steady_clock::now() + std::chrono::duration<double>(duration);
-    while (!stop_signal_called && std::chrono::steady_clock::now() < t_end) {
+    while (!stop_signal_called && !trx.failed() && std::chrono::steady_clock::now() < t_end) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     if (stop_signal_called) {
@@ -174,6 +181,12 @@ int UHD_SAFE_MAIN(int argc, char* argv[]) {
     }
 
     trx.stop();
+
+    // Checked after stop(), so a failure while stopping counts too
+    if (trx.failed()) {
+        std::cerr << boost::format("[%s] ERROR: stopped because a worker failed (see above)") % NOW() << std::endl;
+        return EXIT_FAILURE;
+    }
 
     // finished
     std::cout << std::endl << "Done!" << std::endl << std::endl;
