@@ -27,10 +27,10 @@ flowchart LR
     PC["Host<br>(trxd)"] -->|"waveforms"| N310[USRP<br>N310]
     N310 -.->|"pulses"| PC
     N310 -->|TX| ANT[SSPA<br>Antenna]
-    ANT --> |signals| TGT[Targets]
-    TGT -.->|echoes| ANT
+    ANT --> |TX| TGT[Targets,<br>rain, birds, ...]
+    TGT -.->|RX| ANT
     ANT -.->|RX| N310
-    N310 -->|Trigger| AMP["control,<br>switches, ..."]
+    N310 -->|TRIG| AMP["control,<br>switches, ..."]
 ```
 
 **Keeping time.** Everything depends on timing. An error of one millionth of a second in where a slice starts moves every echo by 150 meters. So the program never relies on the computer's clock for each pulse. All timing comes from a single clock inside the USRP-N310: every pulse, every received slice and every trigger is counted in ticks of that one clock, from a common starting moment. The program also accounts for the small, known delays that the radio's internal filters add, so that the start of each slice lines up with the moment the pulse actually left the antenna port.
@@ -55,6 +55,8 @@ trxd --waveform rect           # override the transmit waveform (lfm or rect)
 
 trxd --version --duration 10
 ```
+
+If a file given with `--pref` cannot be opened, `trxd` stops with an error. Without `--pref`, a missing `pref.conf` means the built-in defaults. If the transmitter, receiver or monitor fails during a run, `trxd` stops the others and exits with an error (a non-zero status and no `Done!`). Warnings are printed at every `verbose` level.
 
 ## Host Network Setup
 
@@ -106,7 +108,7 @@ The sampling rate is `master_clock_rate / decimation`, set separately for TX (`t
 The samples travel as 16-bit I + 16-bit Q (sc16, 4 bytes per sample), over the 10 GbE SFP link. The link is full duplex, so RX and TX each have their own 10 Gb/s.
 
 - **RX (N310 → host)** streams continuously, so it depends only on `rx_decimation`: rate × 2 channels × 4 bytes. That is the column in the table above. Packets carry 2000 samples, and the CHDR, UDP, IP and Ethernet headers add about 1%.
-- **TX (host → N310)** carries only the bursts; the radio fills the gaps between them with zeros by itself. Each burst is the pulse plus the padding before it (`tx_pad_samps()`, when a trigger window opens before the RF) plus a 32-sample tail. So TX = PRF × burst samples × 2 channels × 4 bytes, which depends on `prf`, `pulse_width` and `tx_decimation`.
+- **TX (host → N310)** carries only the bursts; the radio fills the gaps between them with zeros by itself. Each burst is the pulse plus the padding before it (`tx_pad_samps()`, when a trigger window opens before the RF) plus a 32-sample tail. So TX = PRF × burst samples × 2 channels × 4 bytes, which depends on `prf`, `pulsewidth` and `tx_decimation`.
 - **The rest is negligible**: one burst ACK per pulse per channel, flow control, and MPM on the RJ45 port, which carries a sensor read every few seconds.
 
 For example, with `tx_decimation = 2`, `rx_decimation = 4`, `prf = 2000` and a 100 µs pulse:
@@ -130,7 +132,7 @@ Each time a burst starts on TX channel 0, the shaper opens up to 4 windows, A to
 
 ```
 trig_window_delay  = 0, -2e-6, 0, 0               # seconds from the 50% point of the RF pulse's rising edge
-trig_window_width  = pulse, pulse+4e-6, 1e-6, 0  # pulse[+-padding] follows the pulse; seconds: fixed, 0 = off
+trig_window_width  = pulse, pulse+4e-6, 1e-6, 0   # pulse[+-padding] follows the pulse; seconds: fixed, 0 = off
 trig_window_pins   = 0x003, 0x00C, 0x030, 0x000   # bit i = data[i]; a pin belongs to one window at most
 trig_window_invert = 0, 0, 0, 0                   # 1 = active low
 ```
@@ -147,7 +149,7 @@ With these values:
 A width is either fixed or follows the pulse:
 
 - A number, like `1e-6`, is a fixed width in seconds. `0` turns the window off, and its pins stay at the inactive level.
-- `pulse` is the pulse width, and `pulse+4e-6` or `pulse-1e-6` adds a padding to it, so the window changes with `pulse_width`. trxd uses the pulse the radio actually sends, `pulse_width` rounded to whole TX samples. With delay 0 and no padding, the window closes at the 50% point of the RF's falling edge.
+- `pulse` is the pulse width, and `pulse+4e-6` or `pulse-1e-6` adds a padding to it, so the window changes with `pulsewidth`. trxd uses the pulse the radio actually sends, `pulsewidth` rounded to whole TX samples. With delay 0 and no padding, the window closes at the 50% point of the RF's falling edge.
 
 How the timing works:
 
@@ -162,7 +164,6 @@ The trigger uses only radio 0 (TX channel 0's bursts and the FP0A pins). TX chan
 
 - `util/rigol-shot.py` captures the Rigol DS1204B screen. Optional signed front-panel steps apply before capture, scale first. `--scale -1` zooms in one step and `--offset 2` increases the displayed delay two steps (40 ns per step at 1 µs/div). Settings persist on the scope.
 - `util/dataview.py` to view the pulses captured by the transceiver, interactively or as a PNG
-- `util/calibrate.py` measures and verifies `rx_offset` after a hardware or master clock change (see [CALIBRATION.md](CALIBRATION.md))
 
 ### Center the triggering pulse
 
@@ -171,7 +172,7 @@ Set the Rigol DS1204B to trigger on the rising edge of CH3, connected to a windo
 ```sh
 python3 util/rigol-shot.py --center
 python3 util/rigol-shot.py --prf 1475
-python3 util/rigol-shot.py --pulse-width 20e-6 --timebase 2e-6
+python3 util/rigol-shot.py --pulsewidth 20e-6 --timebase 2e-6
 ```
 
 Each command adjusts the scope and saves a PNG. The utility reads timing from `pref.conf` (or `--pref FILE`). Overrides apply only to the scope calculation. Run `trxd` separately for a live waveform.

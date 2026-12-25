@@ -71,12 +71,15 @@ void transceiver::monitor() const {
 
     const auto interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
         std::chrono::duration<double>(cfg.sensor_interval));
-    auto next     = std::chrono::steady_clock::now();
-    size_t probes = 0, warnings = 0, captures = 0;
-    bool capture_due     = true;
-    uint64_t last_pulses = 0;  // TX progress at the previous interval
-    std::array<uint64_t, num_channels> last_acks{};
+    auto next              = std::chrono::steady_clock::now();
+    bool capture_due       = true;
+    size_t probes          = 0;
+    size_t warnings        = 0;
+    size_t captures        = 0;
+    int64_t last_tick      = 0;  // RX progress at the previous interval
+    uint64_t last_pulses   = 0;  // TX progress at the previous interval
     uint32_t last_overlaps = 0;  // the shaper's overlap counts at the previous interval
+    std::array<uint64_t, num_channels> last_acks{};
 
     while (want_active) {
         if (capture_due && rx_pulse_count.load(std::memory_order_acquire) >= num_pulses) {
@@ -157,23 +160,39 @@ void transceiver::monitor() const {
             }
         }
 
+        // RX progress: recv() only times out when the samples stop (a pulled cable, say), which
+        // is not an error to UHD. TX waits for RX, so the radar is then silent. 0: not started yet.
+        const int64_t tick = rx_tick.load(std::memory_order_relaxed);
+        if (tick > 0 && tick == last_tick) {
+            warnings++;
+            std::cerr << boost::format("[%s] WARNING: no new RX samples since the last check, TX is waiting for them") %
+                             NOW()
+                      << std::endl;
+        }
+        last_tick = tick;
+
+        // The two lines below print with verbose, or whenever they carry a warning
         static_assert(std::tuple_size<decltype(cfg.rx_dbfs_to_dbm)>::value == num_channels,
                       "config::rx_dbfs_to_dbm needs one value per channel");
         std::vector<double> dbfs;
         uint64_t pulse = 0;
-        if (cfg.verbose && tx_power_dbfs(dbfs, pulse)) {
+        if (tx_power_dbfs(dbfs, pulse)) {
             const double dbm[2] = {dbfs[0] + cfg.rx_dbfs_to_dbm[0], dbfs[1] + cfg.rx_dbfs_to_dbm[1]};
-            std::cout << boost::format("[%s] RX power: %.1f dBm (%.1f dBFS), %.1f dBm (%.1f dBFS)%s") % NOW() % dbm[0] %
-                             dbfs[0] % dbm[1] % dbfs[1] %
-                             ((dbm[0] > -16 || dbm[1] > -16) ? " (WARNING: max -15 dBm!)" : "")
-                      << std::endl;
+            const bool too_high = dbm[0] > -16 || dbm[1] > -16;
+            warnings += too_high;
+            if (cfg.verbose || too_high) {
+                (too_high ? std::cerr : std::cout)
+                    << boost::format("[%s] RX power: %.1f dBm (%.1f dBFS), %.1f dBm (%.1f dBFS)%s") % NOW() % dbm[0] %
+                           dbfs[0] % dbm[1] % dbfs[1] % (too_high ? " (WARNING: max -15 dBm!)" : "")
+                    << std::endl;
+            }
         }
 
         // TX progress: pulses queued and burst ACKs per channel since the last interval. The
         // ACKs trail the pulses by the lead (~50 ms), so the increments match only on
         // average. A channel whose ACKs stop while pulses still go out is marked: the device
         // stopped reporting its TX events (underflows and late bursts with them).
-        if (cfg.verbose && cfg.tx_enable) {
+        if (cfg.tx_enable) {
             const uint64_t pulses = tx_pulse_count.load(std::memory_order_relaxed);
             std::string line      = str(boost::format("TX pulses %u (+%u), ACKs") % pulses % (pulses - last_pulses));
             std::string stalled;
@@ -186,9 +205,13 @@ void transceiver::monitor() const {
                 last_acks[ch] = acks;
             }
             last_pulses = pulses;
-            std::cout << boost::format("[%s] %s%s") % NOW() % line %
-                             (stalled.empty() ? "" : " (WARNING: no new ACKs on ch" + stalled + ")")
-                      << std::endl;
+            warnings += !stalled.empty();
+            if (cfg.verbose || !stalled.empty()) {
+                (stalled.empty() ? std::cout : std::cerr)
+                    << boost::format("[%s] %s%s") % NOW() % line %
+                           (stalled.empty() ? "" : " (WARNING: no new ACKs on ch" + stalled + ")")
+                    << std::endl;
+            }
         }
     }
 

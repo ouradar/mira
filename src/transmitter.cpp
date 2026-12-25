@@ -67,17 +67,10 @@ void transceiver::transmitter() const {
             << std::endl;
     }
 
-    // Zero tail to flush the DUC's half-band and CIC filters, which interpolate up to the
-    // master clock rate. Without it, the last ~21 samples are lost at end of burst.
-    const size_t tail  = 32;
-    const size_t burst = pad + width + tail;
+    // setup() has checked that the burst fits in the PRT
+    const size_t burst = pad + width + tx_tail_samps;
     std::vector<std::complex<float>> pulse(burst, {0.0F, 0.0F});
 
-    if (burst > tx_period) {
-        throw std::runtime_error(
-            str(boost::format("TX burst (%u + %u + %u samples) is longer than the PRT (%u samples)") % pad % width %
-                tail % tx_period));
-    }
     if (pad > 0 && cfg.verbose) {
         std::cout << boost::format("[%s] TX bursts start %u samples (%.3f us) before the waveform, for the trigger") %
                          NOW() % pad % (double(pad) / rate * 1e6)
@@ -105,8 +98,27 @@ void transceiver::transmitter() const {
         acks.store(0, std::memory_order_relaxed);
     }
     std::thread pulse_message_thread([&]() {
-        pulse_acks = messenger(tx_stream, message_active, {tx_channels.begin(), tx_channels.end()}, &tx_ack_count[0]);
+        // A thread of its own, so run_worker() does not catch its exceptions
+        try {
+            pulse_acks =
+                messenger(tx_stream, message_active, {tx_channels.begin(), tx_channels.end()}, &tx_ack_count[0]);
+        } catch (const std::exception& e) {
+            fail("pulse_messenger", e.what());
+        }
     });
+    // Ends and joins the messenger however this function is left: if send() throws, destroying a
+    // thread that is still joinable would end the process.
+    struct messenger_guard {
+        std::atomic<bool>& active;
+        std::thread& thread;
+        void finish() {
+            active = false;
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+        ~messenger_guard() { finish(); }
+    } guard{message_active, pulse_message_thread};
     uhd::set_thread_name(&pulse_message_thread, "pulse_messenger");
 
     // send() returns once the samples are buffered, not sent. Stay about max_lead ahead of
@@ -214,8 +226,7 @@ void transceiver::transmitter() const {
 
     // Pulses already queued still go out. Wait past the last one so its ACKs are counted.
     std::this_thread::sleep_for(max_lead + std::chrono::milliseconds(100));
-    message_active = false;
-    pulse_message_thread.join();
+    guard.finish();
 
     if (cfg.verbose) {
         std::cout << boost::format("[%s] TX sent %u pulses, %u send timeouts") % NOW() % (cfg.tx_enable ? k : 0) %
