@@ -306,8 +306,8 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
     for (int j : {0, 1, -1, 2, -2, 3, -3}) {
         const double lowband = set_lo((k0 + j) * step, "lowband");
         // The AD9371 driver truncates the request to whole Hz before rounding it to its grid,
-        // so lowband + freq = ...844.93 Hz became ...844 Hz, past half a grid step (0.93 Hz),
-        // and landed one step (1.863 Hz) low. Requesting the nearest whole Hz keeps it within
+        // so lowband + freq = ...844.93 Hz becomes ...844 Hz, past half a grid step (0.93 Hz),
+        // and lands one step (1.863 Hz) low. Requesting the nearest whole Hz keeps it within
         // 0.5 Hz of the grid point, so the grid rounding recovers it.
         const double rfic = set_lo(std::round(lowband + freq), "rfic");
         if (std::abs(rfic - lowband - freq) < 1e-4) {

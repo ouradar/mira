@@ -50,7 +50,7 @@ class transceiver {
     size_t tx_prt_samps() const { return size_t(prt_ticks() / tx_decimation()); }
     size_t rx_prt_samps() const { return size_t(prt_ticks() / rx_decimation()); }
     // The pulse width in TX samples, and the same span in RX samples (range gates)
-    size_t tx_pulse_samps() const { return size_t(std::llround(cfg.pulse_width * tx_rate())); }
+    size_t tx_pulse_samps() const { return size_t(std::llround(cfg.pulsewidth * tx_rate())); }
     size_t rx_pulse_samps() const { return size_t(std::llround(double(tx_pulse_samps()) * rx_rate() / tx_rate())); }
     // Zeros at the start of every TX burst, before the waveform, in TX samples. The trigger
     // shaper counts from the ATR edge that a burst raises when it starts, so a trigger window
@@ -61,7 +61,7 @@ class transceiver {
     size_t tx_pad_samps() const;
     // Trigger window k's width in master clock ticks. A window that follows the pulse
     // (config::trig_window_follow) is the pulse the radio sends, tx_pulse_samps() whole TX
-    // samples, plus its padding, so it changes with pulse_width and stays exact in ticks: with
+    // samples, plus its padding, so it changes with pulsewidth and stays exact in ticks: with
     // padding 0 it closes at the 50% point of the RF's falling edge, which comes
     // tx_pulse_samps() samples after the rising one. A fixed window is its width alone. Not
     // checked here (setup_trigger() does): it may be 0 or less.

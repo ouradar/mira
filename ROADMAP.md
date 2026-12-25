@@ -31,8 +31,9 @@ The transmitter will no longer repeat a single pulse at a fixed rate. It will fo
 - Hardware limit validation in `validate()`, coherence check
 - **Hardware limits.** `trxd` refuses settings that could harm the hardware, such as a maximum pulse width and duty cycle of the SSPA. These are checked at start-up, along with the checks that are already there.
 
-### 0.5: Soak test
+### 0.5: Fast Parameter Switch
 
+- Timed PRF, waveform change.
 - Some unit tests
 
 ### Around 0.5 to 0.7: RadarKit integration

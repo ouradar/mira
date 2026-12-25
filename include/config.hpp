@@ -27,7 +27,7 @@ class config {
 
     double freq          = 50.0e6;   // RF frequency in Hz, snapped by tune_freq()
     double prf           = 1600.0;   // pulse repetition frequency in Hz
-    double pulse_width   = 80.0e-6;  // transmit pulse width in seconds
+    double pulsewidth    = 80.0e-6;  // transmit pulse width in seconds
     std::string waveform = "lfm";    // "rect" or "lfm"
 
     // Decimation: the sample rate is master_clock_rate / decimation. The FPGA splits it into
@@ -45,36 +45,27 @@ class config {
     // RX power calibration to map dBFS to dBm, one per channel.
     std::array<double, 2> tx_gain        = {0.0, 0.0};
     std::array<double, 2> rx_gain        = {0.0, 0.0};
-    std::array<double, 2> rx_dbfs_to_dbm = {0.0, 0.0};  // in dB
+    std::array<double, 2> rx_dbfs_to_dbm = {0.0, 0.0};
 
     // RX offset: the fixed part of rx_delay(), in seconds:
     // rx_delay() = rx_offset + duc_delay(tx_decimation) + ddc_delay(rx_decimation), so that
     // range gate 0 is where the leakage reaches 50%. It is what the DUC and DDC do not
     // explain: the TX path after the radio (JESD204B, AD9371, analog chain), the leakage, and
-    // the RX path before the radio. Measured on 2026-12-21 with util/calibrate.py
-    // (rx_offset = 0, rect pulse, the RX DC offset removed), UHD 4.11 and the HG trigger-shaper
-    // FPGA image, 125 MHz clock: 1.7296 and 1.7299 us on ch 0 and 1 at TX 2 / RX 10; TX/RX 2/4,
-    // 8/8 and 2/32 land within 8, 12 and 26 ns of it. On UHD 4.9 and its FPGA image it was
-    // 1.629 us (2026-12-17, both decimations at N; the 16 delays measured on 2026-12-16 fit
-    // within 0.2 RX samples): the 4.11 image adds ~100 ns on the RX side. It changes with
-    // master_clock_rate (the AD9371 profile): 1.754 us at 122.88 MHz, 1.411 us at 153.6 MHz.
+    // the RX path before the radio. It depends on the FPGA image and on master_clock_rate (the
+    // AD9371 profile): 1.73 us at 125 MHz, 1.754 us at 122.88 MHz, 1.411 us at 153.6 MHz with
+    // the HG trigger-shaper image. Measure it again after a change of hardware, RF cabling, FPGA
+    // image or master_clock_rate.
     double rx_offset = 1.73e-6;
 
     // Trigger offset: the fixed part of trig_delay(), in seconds:
     // trig_delay() = duc_delay(tx_decimation) + trig_offset, the time from a burst's first
     // waveform sample to the 50% point of the RF's rising edge, as seen from the ATR edge that
-    // the burst raises. It is what the DUC does not explain: the fixed TX path after the radio
-    // (JESD204B, AD9371, analog chain) minus the ATR's own latency to the front-panel pin.
-    // Measured on the scope on 2026-12-17 with the earlier trigger, the ATR of a dummy burst
-    // on TX ch 2 (trig_offset = 0, rect pulse): the RF's 50% point came 560 ns after the ATR
-    // edge starts, at N = 2 and at N = 8 alike (within 5 ns), which also confirms duc_delay().
-    // The trigger shaper starts counting on the same ATR edge (tx_running), on ch 0, so the
-    // value should carry over: duc_delay(64) + 0.56 us = 10.72 us, the ~10.7 us lead of the
-    // ch 0 ATR over the RF seen before. Checked with the shaper on 2026-12-21 (TX decimation 2,
-    // scope at 1 us/div): the RF starts within ~40 ns of the pin's edge. The edge is slow on the
-    // present load: it crosses 0.8 V 40 ns and 1.6 V 150 ns after it starts, so a receiver
-    // with a 1.6 V threshold sees it ~150 ns late. It changes with master_clock_rate (the
-    // AD9371 profile): 0.42 us at 153.6 MHz, 0.56 us at 122.88 MHz too.
+    // the burst raises (the trigger shaper counts from that edge, tx_running on TX ch 0). It is
+    // what the DUC does not explain: the fixed TX path after the radio (JESD204B, AD9371,
+    // analog chain) minus the ATR's own latency to the front-panel pin. It depends on
+    // master_clock_rate (the AD9371 profile): 0.56 us at 125 and 122.88 MHz, 0.42 us at
+    // 153.6 MHz. Measure it again on the scope after a change of hardware, FPGA image or
+    // master_clock_rate.
     double trig_offset = 0.56e-6;
 
     // The trigger windows A to D (index 0 to 3), made by the FPGA's trigger shaper (see
@@ -85,7 +76,7 @@ class config {
     //   following (true): the pulse width plus trig_window_width[k], the padding (any sign,
     //     as long as the sum is positive). The pulse is the one the radio sends, whole TX
     //     samples (transceiver::tx_pulse_samps()), so with delay 0 and padding 0 the window
-    //     closes at the 50% point of the RF's falling edge, and it follows pulse_width;
+    //     closes at the 50% point of the RF's falling edge, and it follows pulsewidth;
     //   fixed (false): trig_window_width[k] seconds, whatever the pulse. Width 0 turns the
     //     window off.
     // In the preference file both come from the one key trig_window_width, a number for a
@@ -129,9 +120,8 @@ class config {
     // Throws on an unknown key or a value that does not parse, so a typo is not ignored.
     bool read(const std::string& path);
 
-    // The largest CIC ratio R in the FPGA: CIC_MAX_INTERP = 128 in the DUC (the DDC's
-    // CIC_MAX_DECIM is 255), in rfnoc_block_duc.v in UHD 4.9 and rfnoc_block_duc_ss.v on master,
-    // the build the N310 runs.
+    // The largest CIC ratio R in the FPGA: CIC_MAX_INTERP = 128 in the DUC
+    // (rfnoc_block_duc_ss.v; the DDC's CIC_MAX_DECIM is 255).
     static constexpr int max_cic_ratio = 128;
 
     // The DUC's delay at that decimation, in seconds: from a burst's time spec to the 50%

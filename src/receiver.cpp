@@ -51,7 +51,7 @@ void transceiver::receiver() const {
     std::vector<void*> buffs(num_channels);
 
     // The exact rx_delay() too: gate 0 is it rounded to whole samples, so the leakage's 50%
-    // point sits at gate rx_delay - delay_samps, within half a sample (util/calibrate.py)
+    // point sits at gate rx_delay - delay_samps, within half a sample
     if (cfg.verbose) {
         std::cout << boost::format(
                          "[%s] RX range zero is %u samples (%.3f us) after each waveform start (exact %.4f)") %

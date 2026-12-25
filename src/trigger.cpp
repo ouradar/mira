@@ -24,8 +24,7 @@
 //     It goes high when the radio starts a burst, but the RF only appears after the TX
 //     path delay (~10.7 us at decimation 64, almost all of it the DUC filters, see
 //     config::duc_delay()), so on ch 0 a plain ATR trigger always leads the RF, and that
-//     cannot be adjusted. (The earlier trigger worked around it with ATR on dummy bursts on
-//     TX ch 2, radio 1, played trig_delay() after each pulse.)
+//     cannot be adjusted.
 //   The trigger shaper, in our own FPGA build (UHD 4.11 + atr_shaper.v): on each rising edge
 //     of TX ch 0's tx_running, the signal ATR follows (a burst starting at radio 0, before
 //     the DUC), each of 4 windows counts master clock ticks (8 ns at 125 MHz) and is active
@@ -35,7 +34,7 @@
 //     samples after the burst (the zero tail), later than the RF.
 // This uses the shaper. A window with DELAY = 0 changes the pin on the same clock cycle as a
 // plain ATR edge on ch 0, so DELAY = trig_delay() puts an edge at the 50% point of the RF's
-// rising edge (the same trig_offset as the dummy-burst trigger had). The edges come from the
+// rising edge. The edges come from the
 // TX data path, with the 50 ms TX lead: a burst that arrives late is dropped by the radio (a
 // late packet), and its trigger with it. Without the shaper in the FPGA (a stock image, or
 // the GPIO-fix-only one), readback 21 reads 0x0BADC0DE and trxd runs without a trigger.
@@ -121,8 +120,8 @@ void transceiver::setup_trigger() {
     }
 
     // The pins need a radio source, RF0 for radio 0: the source bank FP0 has one entry per pin.
-    // MPM's set_gpio_src only ORs radio-source bits in: a pin that another program (or the
-    // earlier dummy-burst trigger, RF2) left on another radio source cannot be moved.
+    // MPM's set_gpio_src only ORs radio-source bits in: a pin that another program left on
+    // another radio source (RF2, say) cannot be moved.
     for (const auto& src_bank : usrp->get_gpio_src_banks()) {
         auto srcs = usrp->get_gpio_src(src_bank);
         for (size_t i = 0; i < srcs.size(); i++) {
