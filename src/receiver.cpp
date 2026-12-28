@@ -51,7 +51,7 @@ void transceiver::receiver() const {
     std::vector<void*> buffs(num_channels);
 
     // The exact rx_delay() too: gate 0 is it rounded to whole samples, so the leakage's 50%
-    // point sits at gate rx_delay - delay_samps, within half a sample (util/calibrate.py)
+    // point sits at gate rx_delay - delay_samps, within half a sample
     if (cfg.verbose) {
         std::cout << boost::format(
                          "[%s] RX range zero is %u samples (%.3f us) after each waveform start (exact %.4f)") %
@@ -91,9 +91,10 @@ void transceiver::receiver() const {
         size_t n = 0;
         try {
             n = rx_stream->recv(buffs, num_samps, md, timeout);
-        } catch (const uhd::io_error& e) {
-            std::cerr << "[" << NOW() << "] Caught an IO exception. " << std::endl;
-            std::cerr << e.what() << std::endl;
+        } catch (const std::exception& e) {
+            // The stream is gone. Stop every worker: TX paces itself on this one and would wait
+            // forever. Leave the loop normally, to stop the stream and print the counts below.
+            fail("receiver", e.what());
             break;
         }
         timeout = 0.1;

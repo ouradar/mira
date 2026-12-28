@@ -10,6 +10,7 @@
 #include <numeric>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -50,7 +51,7 @@ class transceiver {
     size_t tx_prt_samps() const { return size_t(prt_ticks() / tx_decimation()); }
     size_t rx_prt_samps() const { return size_t(prt_ticks() / rx_decimation()); }
     // The pulse width in TX samples, and the same span in RX samples (range gates)
-    size_t tx_pulse_samps() const { return size_t(std::llround(cfg.pulse_width * tx_rate())); }
+    size_t tx_pulse_samps() const { return size_t(std::llround(cfg.pulsewidth * tx_rate())); }
     size_t rx_pulse_samps() const { return size_t(std::llround(double(tx_pulse_samps()) * rx_rate() / tx_rate())); }
     // Zeros at the start of every TX burst, before the waveform, in TX samples. The trigger
     // shaper counts from the ATR edge that a burst raises when it starts, so a trigger window
@@ -61,7 +62,7 @@ class transceiver {
     size_t tx_pad_samps() const;
     // Trigger window k's width in master clock ticks. A window that follows the pulse
     // (config::trig_window_follow) is the pulse the radio sends, tx_pulse_samps() whole TX
-    // samples, plus its padding, so it changes with pulse_width and stays exact in ticks: with
+    // samples, plus its padding, so it changes with pulsewidth and stays exact in ticks: with
     // padding 0 it closes at the 50% point of the RF's falling edge, which comes
     // tx_pulse_samps() samples after the rising one. A fixed window is its width alone. Not
     // checked here (setup_trigger() does): it may be 0 or less.
@@ -84,6 +85,10 @@ class transceiver {
     void stop();
     void reconfigure(const config& conf);
 
+    // True once a worker has ended on an error. The other workers are then stopping too; the
+    // caller still calls stop() to join them. start() clears it.
+    bool failed() const { return failed_; }
+
  private:
     config cfg;
     uhd::usrp::multi_usrp::sptr usrp;
@@ -93,7 +98,9 @@ class transceiver {
     double clock_rate_ = 0.0;  // the master clock rate, set by setup()
     uhd::time_spec_t t0;       // set by start()
 
-    std::atomic<bool> want_active{false};
+    // Cleared by stop(), or by fail() in a worker
+    mutable std::atomic<bool> want_active{false};
+    mutable std::atomic<bool> failed_{false};
 
     // The device clock, as seen in the RX stream: the tick (RX sample count since t_rx)
     // after the last sample received, 0 before the first. receiver() stores it after every
@@ -109,6 +116,11 @@ class transceiver {
     static constexpr size_t capacity     = 64;
     static constexpr size_t num_pulses   = 16;
     static constexpr size_t num_channels = 2;
+
+    // Zeros at the end of every TX burst, in TX samples. They flush the DUC's half-band and CIC
+    // filters, which interpolate up to the master clock rate: without them, the last ~21
+    // samples are lost at end of burst.
+    static constexpr size_t tx_tail_samps = 32;
 
     // Device channels of pair i (TX tx_channels[i] with RX rx_channels[i]; config::tx_gain[i],
     // rx_gain[i], tx_ack_count[i], ring and capture row i). Radio 0 has ch 0 and 1 (RF0, RF1),
@@ -165,6 +177,12 @@ class transceiver {
         return rate;
     }
     double clock_rate() const { return checked_rate(clock_rate_); }
+
+    // Runs a worker. An exception that leaves a thread's function ends the whole process at
+    // once (std::terminate), so this catches it and calls fail() instead.
+    void run_worker(const char* name, void (transceiver::*worker)() const) const;
+    // Logs the error, marks the run as failed and tells every worker to stop.
+    void fail(const char* name, const std::string& what) const;
 
     // Worker threads.
     void transmitter() const;

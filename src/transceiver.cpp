@@ -194,6 +194,20 @@ void transceiver::setup() {
     }
 
     setup_trigger();
+
+    // The burst must fit in the PRT, checked here because the padding depends on the trigger
+    // shaper that setup_trigger() found
+    const size_t pad   = tx_pad_samps();
+    const size_t width = tx_pulse_samps();
+    if (width < 1) {
+        throw std::runtime_error(str(boost::format("pulsewidth = %g s is less than one TX sample at %.6f Msps") %
+                                     cfg.pulsewidth % (rate / 1e6)));
+    }
+    if (pad + width + tx_tail_samps > tx_period) {
+        throw std::runtime_error(
+            str(boost::format("TX burst (%u + %u + %u samples) is longer than the PRT (%u samples)") % pad % width %
+                size_t(tx_tail_samps) % tx_period));
+    }
 }
 
 // Picks t0 and starts the workers.
@@ -221,20 +235,37 @@ void transceiver::start() {
     rx_pulse_count = 0;
     rx_tick        = 0;
 
+    failed_     = false;
     want_active = true;
 
     if (cfg.verbose > 1) {
         std::cout << boost::format("[%s] Spawning worker threads...") % NOW() << std::endl;
     }
 
-    threads.emplace_back([this]() { receiver(); });
+    threads.emplace_back([this]() { run_worker("receiver", &transceiver::receiver); });
     uhd::set_thread_name(&threads.back(), "receiver");
 
-    threads.emplace_back([this]() { transmitter(); });
+    threads.emplace_back([this]() { run_worker("transmitter", &transceiver::transmitter); });
     uhd::set_thread_name(&threads.back(), "transmitter");
 
-    threads.emplace_back([this]() { monitor(); });
+    threads.emplace_back([this]() { run_worker("monitor", &transceiver::monitor); });
     uhd::set_thread_name(&threads.back(), "monitor");
+}
+
+void transceiver::run_worker(const char* name, void (transceiver::*worker)() const) const {
+    try {
+        (this->*worker)();
+    } catch (const std::exception& e) {
+        fail(name, e.what());
+    } catch (...) {
+        fail(name, "unknown exception");
+    }
+}
+
+void transceiver::fail(const char* name, const std::string& what) const {
+    failed_     = true;
+    want_active = false;
+    std::cerr << boost::format("[%s] ERROR: %s failed, stopping: %s") % NOW() % name % what << std::endl;
 }
 
 // Safe to call when nothing is running.
@@ -306,8 +337,8 @@ double transceiver::snap_lowband_lo(const double freq, const size_t ch, const bo
     for (int j : {0, 1, -1, 2, -2, 3, -3}) {
         const double lowband = set_lo((k0 + j) * step, "lowband");
         // The AD9371 driver truncates the request to whole Hz before rounding it to its grid,
-        // so lowband + freq = ...844.93 Hz became ...844 Hz, past half a grid step (0.93 Hz),
-        // and landed one step (1.863 Hz) low. Requesting the nearest whole Hz keeps it within
+        // so lowband + freq = ...844.93 Hz becomes ...844 Hz, past half a grid step (0.93 Hz),
+        // and lands one step (1.863 Hz) low. Requesting the nearest whole Hz keeps it within
         // 0.5 Hz of the grid point, so the grid rounding recovers it.
         const double rfic = set_lo(std::round(lowband + freq), "rfic");
         if (std::abs(rfic - lowband - freq) < 1e-4) {

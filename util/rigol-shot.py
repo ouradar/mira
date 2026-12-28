@@ -152,14 +152,14 @@ def read_horizontal_setting(bmp, *, offset=False):
 
 def pulse_settings(opts):
     # Defaults match config.hpp. Only read the timing fields needed here.
-    values = dict(master_clock_rate=125e6, tx_decimation=64, prf=1600, pulse_width=80e-6)
+    values = dict(master_clock_rate=125e6, tx_decimation=64, prf=1600, pulsewidth=80e-6)
     with open(opts.pref) as prefs:
         for line in prefs:
             key, _, value = line.partition("#")[0].partition("=")
             if key.strip() in values:
                 values[key.strip()] = float(value)
     prf = values["prf"] if opts.prf is None else opts.prf
-    width = values["pulse_width"] if opts.pulse_width is None else opts.pulse_width
+    width = values["pulsewidth"] if opts.pulsewidth is None else opts.pulsewidth
     clock, decimation = values["master_clock_rate"], values["tx_decimation"]
     if not all(math.isfinite(v) and v > 0 for v in (prf, width, clock, decimation)):
         raise ValueError("PRF, pulse width, clock and decimation must be positive and finite")
@@ -214,23 +214,19 @@ def center(ip, scale, target):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--scale", type=int, default=0, help="signed timebase steps (+ increases seconds per division)"
-    )
+    parser.add_argument("--scale", type=int, default=0, help="signed timebase steps (+ increases seconds per division)")
     parser.add_argument(
         "--offset", type=int, default=0, help="signed horizontal delay steps (+ increases displayed delay)"
     )
-    parser.add_argument(
-        "--center", action="store_true", help="center on the triggering pulse (CH3 at RF rise)"
-    )
+    parser.add_argument("--center", action="store_true", help="center on the triggering pulse (CH3 at RF rise)")
     parser.add_argument("--pref", default="pref.conf", help="timing preferences for automatic centering")
     parser.add_argument("--prf", type=float, help="PRF in Hz for pulse duration check, implies --center")
-    parser.add_argument("--pulse-width", type=float, help="pulse width in seconds, implies --center")
+    parser.add_argument("--pulsewidth", type=float, help="pulse width in seconds, implies --center")
     parser.add_argument("--timebase", type=float, help="seconds per division, implies --center")
     parser.add_argument("targets", nargs="*")
     opts = parser.parse_args()
     args = opts.targets
-    auto = opts.center or any(v is not None for v in (opts.prf, opts.pulse_width, opts.timebase))
+    auto = opts.center or any(v is not None for v in (opts.prf, opts.pulsewidth, opts.timebase))
     if auto and (opts.scale or opts.offset):
         parser.error("choose automatic centering or relative steps")
     if max(abs(opts.scale), abs(opts.offset)) > 100:

@@ -197,7 +197,7 @@ bool config::read(const std::string& path) {
         ("rx_decimation",      po::value<int>(&rx_decimation))
         ("freq",               po::value<double>(&freq))
         ("prf",                po::value<double>(&prf))
-        ("pulse_width",        po::value<double>(&pulse_width))
+        ("pulsewidth",         po::value<double>(&pulsewidth))
         ("waveform",           po::value<std::string>(&waveform))
         ("tx_enable",          po::value<bool>(&tx_enable))
         ("tx_gain",            po::value<std::string>(&tx_gain_text))
@@ -249,8 +249,10 @@ bool config::read(const std::string& path) {
     return true;
 }
 
-// The DUC's delay, in seconds, derived from the UHD 4.9 FPGA (fpga/usrp3/lib/rfnoc/duc.v).
-// The N310's master build (single sample per clock) uses the same duc.v and filters.
+// The DUC's delay, in seconds, derived from the UHD FPGA (fpga/usrp3/lib/rfnoc/duc.v).
+// rfnoc_block_duc picks rfnoc_block_duc_ss (which wraps duc.v) when NIPC = 1 and USE_MS = 0,
+// which the N310 image gets (it sets neither RF_BW nor USE_MS); duc_ms.sv is for wideband
+// images only.
 // UHD splits a decimation (interpolation, on TX) N into h half-band stages, one per factor
 // of 2 up to 3 (duc_block_control.cpp), and a CIC for the rest, R = N / 2^h:
 //   - each half-band is a 47-tap symmetric FIR interpolating by 2 (axi_hb47): its group
@@ -266,10 +268,7 @@ bool config::read(const std::string& path) {
 // Group delay is where an impulse comes out. A burst is a step instead, from zero before
 // its first sample to full amplitude at it, and the 50% point of a step sits halfway
 // between those two samples, half a TX sample (N / 2 ticks) earlier. That point is what
-// rx_delay and the trigger use. Checked on 2026-12-17 against the earlier measurements:
-// the TX path in the RX stream (TX at N, RX at 2) was this + 18 to 30 ns for most N
-// (up to 88 ns at N = 50), and the trigger tuned on the scope matched it within ~0.1 us
-// at every N but 32 (0.5 us).
+// rx_delay and the trigger use.
 double config::duc_delay(int decimation) const {
     int h = 0;
     int r = decimation;
@@ -283,8 +282,9 @@ double config::duc_delay(int decimation) const {
     return (halfband_tks + cic_tks - n / 2.0) / master_clock_rate;
 }
 
-// The DDC's delay, in seconds, derived from the UHD 4.9 FPGA (fpga/usrp3/lib/rfnoc/ddc.v).
-// The N310's master build (single sample per clock) uses the same ddc.v and filters.
+// The DDC's delay, in seconds, derived from the UHD FPGA (fpga/usrp3/lib/rfnoc/ddc.v).
+// rfnoc_block_ddc picks rfnoc_block_ddc_ss (which wraps ddc.v) when NIPC = 1, which the N310
+// image gets (it sets no RF_BW); ddc_ms.sv is for wideband images only.
 // The DDC runs the DUC's chain backwards: first the CIC (4 stages, R = N / 2^h, the same split
 // as the DUC, see ddc_block_control.cpp), then the h half-bands, at rates falling by 2:
 //   - the CIC: 4 (R - 1) + 1 taps at the clock rate, a group delay of 2 (R - 1) ticks;
@@ -295,9 +295,6 @@ double config::duc_delay(int decimation) const {
 // arrives, but it carries the time spec of the first of them (axi_rate_change stamps an
 // output packet with its first input sample's time). That is N - 1 ticks earlier, so the
 // delay seen in the RX stream is the group delay minus N - 1 ticks.
-// With duc_delay() and rx_offset, this matches the 16 measured delays (both decimations at
-// N) within 0.2 RX samples, 105 ns at most (N = 128); without the N - 1 ticks, the error
-// grows to 1 RX sample at N = 128.
 double config::ddc_delay(int decimation) const {
     constexpr double halfband_taps[3] = {47.0, 47.0, 63.0};
     int h                             = 0;
@@ -319,10 +316,20 @@ void config::validate() const {
     if (!std::isfinite(prf) || prf <= 0.0) {
         throw std::invalid_argument("prf must be a finite, positive frequency in Hz");
     }
+    // transceiver::setup() checks the whole burst (padding, pulse, tail) in TX samples; this
+    // catches a pulse that cannot fit before the device is opened.
+    if (!std::isfinite(pulsewidth) || pulsewidth <= 0.0 || pulsewidth * prf >= 1.0) {
+        throw std::invalid_argument(
+            str(boost::format("pulsewidth = %g s must be above 0 and shorter than the PRT, %g s at prf = %g Hz") %
+                pulsewidth % (1.0 / prf) % prf));
+    }
+    if (waveform != "lfm" && waveform != "rect") {
+        throw std::invalid_argument(str(boost::format("waveform = %s: use lfm or rect") % waveform));
+    }
 
     // A decimation must be even and its CIC ratio at most max_cic_ratio. UHD warns about an
     // odd one (the CIC alone, no half-band, so more droop and aliasing) and runs it anyway,
-    // but duc_delay() and ddc_delay() were never checked without a half-band. Too large a
+    // but duc_delay() and ddc_delay() are not verified without a half-band. Too large a
     // CIC ratio would be coerced by UHD, which setup() also catches, but only after the
     // device is opened. An error here stops trxd before that.
     const auto check = [](int decimation, const char* which) {
@@ -394,10 +401,10 @@ void config::validate() const {
         }
         // A following window needs a positive width. transceiver::setup_trigger() checks again
         // with the pulse in whole TX samples; this catches it before the device is opened.
-        if (trig_window_follow[k] && !(pulse_width + trig_window_width[k] > 0.0)) {
+        if (trig_window_follow[k] && !(pulsewidth + trig_window_width[k] > 0.0)) {
             throw std::invalid_argument(
                 str(boost::format("trigger window %c: width %s = %.3f us %+.3f us is not positive") % name %
-                    trig_window_text(k) % (pulse_width * 1e6) % (trig_window_width[k] * 1e6)));
+                    trig_window_text(k) % (pulsewidth * 1e6) % (trig_window_width[k] * 1e6)));
         }
         if (trig_window_pins[k] & ~0xFFFUL) {
             throw std::invalid_argument(
